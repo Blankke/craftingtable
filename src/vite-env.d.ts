@@ -1,24 +1,25 @@
 import type { ProjectDocument } from './core/document';
-import type { ImageCompression } from './core/imageCompression';
+import type { HomeProject } from './core/projectPreview';
 
 declare global {
   interface Window {
     workbench?: {
-      getSettings(): Promise<{ projectsRoot: string; imageCompression: ImageCompression; documentSchemaVersion: number }>;
-      setImageCompression(mode: ImageCompression): Promise<{ imageCompression: ImageCompression }>;
+      getSettings(): Promise<{ projectsRoot: string; documentSchemaVersion: number }>;
+
       clipboardCommand(command: 'copy' | 'cut' | 'paste' | 'pasteAndMatchStyle' | 'selectAll'): Promise<void>;
       readClipboardText(): Promise<string>;
       copyGraphic(input: { png: string; svg?: string }): Promise<void>;
+      exportDiagram(input: { format: 'png' | 'svg' | 'drawio'; name: string; data: string }): Promise<boolean>;
       openLink(href: string): Promise<void>;
       chooseProjectsRoot(): Promise<{ projectsRoot: string }>;
-      listProjects(): Promise<{ name: string; folder: string; revision?: number; status: 'ready' | 'recovery' | 'invalid'; summary: { objects: number; assets: number; notes: number }; preview: { canvas?: string; media?: string; note?: string } }[]>;
+      listProjects(): Promise<HomeProject[]>;
       createProject(name: string): Promise<string>;
       openProject(folder: string): Promise<ProjectDocument & { recovered?: boolean }>;
       pickProjectFolder(): Promise<{ folder: string; document: ProjectDocument & { recovered?: boolean } } | null>;
       revealProject(folder: string): Promise<void>;
       deleteProject(folder: string): Promise<boolean>;
       renameProject(folder: string, name: string): Promise<{ revision: number }>;
-      exportNote(input: { name: string; markdown: string }): Promise<boolean>;
+      exportNote(input: { name: string; markdown: string; format: 'md' | 'zip'; assetPaths: string[] }): Promise<boolean>;
       saveProject(document: ProjectDocument): Promise<{ revision: number }>;
       leaveProject(): Promise<void>;
       importAssets(): Promise<{ assets: ProjectDocument['assets']; errors: { name: string; message: string }[] }>;

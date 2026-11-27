@@ -10,6 +10,14 @@ describe('项目首页预览', () => {
     expect(buildProjectPreview(newDocument('空项目'), new Map())).toEqual({});
   });
 
+  it('缩略图保留跨边界的图片，省略视口外的重复图像', () => {
+    const document = newDocument('边界'), assetId = crypto.randomUUID();
+    for (const x of [235, 500, 1000]) document.objects.push({ id: crypto.randomUUID(), kind: 'image', groupId: null, assetId, x, y: 10, width: 120, height: 80 });
+    const canvas = buildProjectPreview(document, new Map([[assetId, 'data:image/png;base64,SAMPLE']])).canvas!;
+    expect(decodeURIComponent(canvas).match(/<image /g)).toHaveLength(1);
+    expect(decodeURIComponent(canvas)).toContain('x="235"');
+  });
+
   it('预览包含实际画布对象、素材和笔记，并转义文本', () => {
     const document = newDocument('预览');
     const assetId = crypto.randomUUID();

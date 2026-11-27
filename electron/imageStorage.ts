@@ -1,4 +1,4 @@
-// 用法：withOptimizedImage(source, assets目录, 回调, 'lossy' | 'lossless')；保留尺寸，默认有损 AVIF。
+// 用法：storeImage 原样导入；离线调用 optimizeProjectImages 仅保留体积更小且 RGBA 完全相同的候选。
 import { constants } from 'node:fs';
 import { copyFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -10,24 +10,16 @@ import { createNumberedImage } from './assetFiles';
 import { readProjectDocument } from '../src/core/document';
 import { IMAGE_PREVIEW_EDGES } from '../src/core/imageResolution';
 import { z } from 'zod';
-import { DEFAULT_IMAGE_COMPRESSION, type ImageCompression } from '../src/core/imageCompression';
 
 const execute = promisify(execFile);
 const journalName = '.image-optimization.json';
-// 编码串行执行，防止一次导入数百张图时同时展开大量完整位图。
-let encoding = Promise.resolve();
-function serial<T>(task: () => Promise<T>): Promise<T> {
-  const result = encoding.then(task, task);
-  encoding = result.then(() => undefined, () => undefined);
-  return result;
-}
 async function ffmpeg(args: string[]): Promise<string> {
   const { stdout } = await execute(mediaToolPath('ffmpeg'), ['-nostdin', '-v', 'error', '-threads', '1', ...args], { timeout: 120_000, maxBuffer: 256_000, windowsHide: true });
   return stdout.trim();
 }
-async function pixelDigest(file: string, alphaOnly = false): Promise<string> {
+async function pixelDigest(file: string): Promise<string> {
   // 强制 RGBA 后比较尺寸与全部像素；包括透明像素，避免悄悄丢失细节。
-  const digest = await ffmpeg(['-i', file, '-frames:v', '1', ...(alphaOnly ? ['-vf', 'format=rgba,alphaextract', '-pix_fmt', 'gray'] : ['-pix_fmt', 'rgba']), '-f', 'framemd5', '-']);
+  const digest = await ffmpeg(['-i', file, '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'framemd5', '-']);
   // 容器的时间基准和像素宽高比标记可以不同，只比较像素尺寸、字节数与像素摘要。
   return digest.split(/\r?\n/).filter(line => line.startsWith('#dimensions') || line && !line.startsWith('#')).map(line => line.startsWith('#') ? line : line.split(',').slice(-2).map(value => value.trim()).join(',')).join('\n');
 }
@@ -56,37 +48,6 @@ async function pngCanOptimize(source: string): Promise<boolean> {
   } finally { await file.close(); }
 }
 
-async function webpCanOptimize(source: string): Promise<boolean> {
-  const file = await open(source, 'r');
-  try {
-    const header = Buffer.alloc(12), chunk = Buffer.alloc(8), size = (await file.stat()).size;
-    if ((await file.read(header, 0, 12, 0)).bytesRead !== 12 || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WEBP') return false;
-    let position = 12;
-    while (position + 8 <= size) {
-      if ((await file.read(chunk, 0, 8, position)).bytesRead !== 8) return false;
-      const kind = chunk.toString('ascii', 0, 4), length = chunk.readUInt32LE(4);
-      // 已有损的 WebP 不反复转码；动画、配置与方向元数据保留。
-      if (['VP8 ', 'ANIM', 'ANMF', 'ICCP', 'EXIF'].includes(kind)) return false;
-      position += 8 + length + (length % 2);
-    }
-    return position === size;
-  } finally { await file.close(); }
-}
-async function jpegCanOptimize(source: string): Promise<boolean> {
-  const file = await open(source, 'r');
-  try {
-    const header = Buffer.alloc(4); let position = 2;
-    while ((await file.read(header, 0, 4, position)).bytesRead === 4) {
-      if (header[0] !== 0xff) return false;
-      if (header[1] === 0xda) return true;
-      // EXIF 可包含方向和色彩数据；ICC 保留原文件，避免转换后显示变化。
-      if ([0xe1, 0xe2].includes(header[1])) return false;
-      const length = header.readUInt16BE(2); if (length < 2) return false;
-      position += length + 2;
-    }
-    return false;
-  } finally { await file.close(); }
-}
 export async function imageDimensions(file: string, applyOrientation = false): Promise<{ width: number; height: number }> {
   // 读取元数据即可放置图片，避免批量导入为了取得比例而在渲染进程展开所有原图。
   const { stdout } = await execute(mediaToolPath('ffprobe'), ['-v', 'error', '-show_entries', 'stream=width,height:stream_side_data=rotation:stream_tags=rotate', '-of', 'json', file], { timeout: 30_000, maxBuffer: 64_000, windowsHide: true });
@@ -95,56 +56,33 @@ export async function imageDimensions(file: string, applyOrientation = false): P
   const rotation = Number(stream.side_data_list?.find((data: { rotation?: number }) => data.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
   return applyOrientation && Math.abs(Math.round(rotation)) % 180 === 90 ? { width: size.height, height: size.width } : size;
 }
-async function hasTransparency(source: string): Promise<boolean> {
-  const alpha = await ffmpeg(['-i', source, '-vf', 'format=rgba,alphaextract,signalstats,metadata=mode=print:key=lavfi.signalstats.YMIN:file=-', '-frames:v', '1', '-f', 'null', '-']);
-  const minimum = /lavfi\.signalstats\.YMIN=(\d+)/.exec(alpha);
-  if (!minimum) throw Error('无法校验图片透明通道');
-  return Number(minimum[1]) < 255;
+// 交互入口只复制原件；图片优化在显式离线整理时逐张进行。
+export function storeImage(source: string, directory: string, originalName: string): Promise<string> {
+  return createNumberedImage(directory, originalName, path.extname(source).toLowerCase(),
+    destination => copyFile(source, destination, constants.COPYFILE_EXCL));
 }
 
-export async function withOptimizedImage<T>(source: string, temporaryDirectory: string, consume: (file: string, optimized: boolean) => Promise<T>, mode: ImageCompression = DEFAULT_IMAGE_COMPRESSION): Promise<T> {
-  let candidate = path.join(temporaryDirectory, `.image-${crypto.randomUUID()}.avif`);
-  let optimized = false;
-  await mkdir(temporaryDirectory, { recursive: true });
+async function withOptimizedImage<T>(source: string, directory: string, consume: (file: string, optimized: boolean) => Promise<T>): Promise<T> {
+  if (path.extname(source).toLowerCase() !== '.png' || !await pngCanOptimize(source)) return consume(source, false);
+  const prefix = path.join(directory, `.image-${crypto.randomUUID()}`);
+  const candidates = [
+    { file: prefix + '.png', args: ['-c:v', 'png', '-compression_level', '9', '-pred', 'mixed'] },
+    { file: prefix + '.webp', args: ['-c:v', 'libwebp', '-lossless', '1', '-quality', '75', '-pix_fmt', 'bgra'] },
+    { file: prefix + '.high.webp', args: ['-c:v', 'libwebp', '-lossless', '1', '-quality', '100', '-compression_level', '6', '-pix_fmt', 'bgra'] }
+  ];
+  let chosen = source, smallest = (await stat(source)).size, originalDigest: string | undefined;
   try {
-    await serial(async () => {
+    for (const { file, args } of candidates) {
       try {
-        const extension = path.extname(source).toLowerCase();
-        let eligible = false;
-        if (extension === '.png') eligible = await pngCanOptimize(source);
-        else if (mode === 'lossy' && extension === '.webp') eligible = await webpCanOptimize(source);
-        else if (mode === 'lossy' && ['.jpg', '.jpeg'].includes(extension)) eligible = await jpegCanOptimize(source);
-        if (!eligible) return;
-        const transparent = mode === 'lossy' && await hasTransparency(source);
-        if (mode === 'lossless' || transparent) {
-          candidate = candidate.replace(/\.avif$/, '.webp');
-          // WebP 有损仅压缩颜色；透明通道随后独立做像素校验。
-          await ffmpeg(['-i', source, '-frames:v', '1', '-c:v', 'libwebp', '-lossless', mode === 'lossless' ? '1' : '0', '-quality', mode === 'lossless' ? '75' : '85', '-pix_fmt', 'bgra', '-y', candidate]);
-          if (transparent) {
-            const lossless = candidate.replace(/\.webp$/, '.lossless.webp');
-            try {
-              // 图标和线稿有时无损更小，透明图片从两种 WebP 中采用较小者。
-              await ffmpeg(['-i', source, '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1', '-quality', '75', '-pix_fmt', 'bgra', '-y', lossless]);
-              if ((await stat(lossless)).size < (await stat(candidate)).size) await rename(lossless, candidate);
-            } finally { await rm(lossless, { force: true }); }
-          }
-        } else {
-          // 4:4:4 保留文字和彩色边缘，10 位中间色降低色阶断层；保持原始像素尺寸。
-          // 色彩标记同时写入帧属性；仅设置编码器选项时，未知的源帧标记可能覆盖 AVIF 的 nclx。
-          await ffmpeg(['-i', source, '-frames:v', '1', '-vf', 'scale=out_color_matrix=bt709:out_range=full,format=yuv444p10le,setparams=range=full:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709', '-c:v', 'libaom-av1', '-still-picture', '1', '-cpu-used', '6', '-crf', '28', '-b:v', '0', '-row-mt', '1', '-threads', '2', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'iec61966-2-1', '-color_range', 'pc', '-y', candidate]);
-        }
-        if ((await stat(candidate)).size >= (await stat(source)).size) return;
-        const original = await imageDimensions(source), output = await imageDimensions(candidate);
-        if (original.width !== output.width || original.height !== output.height) return;
-        optimized = mode === 'lossless' ? await pixelDigest(source) === await pixelDigest(candidate) : !transparent || await pixelDigest(source, true) === await pixelDigest(candidate, true);
-      } catch { /* 编码不支持或校验失败时保留输入文件。 */ }
-    });
-    return await consume(optimized ? candidate : source, optimized);
-  } finally { await rm(candidate, { force: true }); }
-}
-
-export async function storeImage(source: string, directory: string, originalName: string, mode: ImageCompression = DEFAULT_IMAGE_COMPRESSION): Promise<string> {
-  return withOptimizedImage(source, directory, file => createNumberedImage(directory, originalName, path.extname(file).toLowerCase(), destination => copyFile(file, destination, constants.COPYFILE_EXCL)), mode);
+        await ffmpeg(['-i', source, '-frames:v', '1', ...args, '-y', file]);
+        const size = (await stat(file)).size;
+        if (size >= smallest) continue;
+        originalDigest ??= await pixelDigest(source);
+        if (await pixelDigest(file) === originalDigest) { chosen = file; smallest = size; }
+      } catch { /* 单个候选不可用时仍可从其他无损结果中选择。 */ }
+    }
+    return await consume(chosen, chosen !== source);
+  } finally { await Promise.all(candidates.map(({ file }) => rm(file, { force: true }))); }
 }
 
 const previews = new Map<string, Promise<string>>();
@@ -238,7 +176,7 @@ export async function finishImageOptimization(folder: string): Promise<ImageJour
   return journal;
 }
 
-export async function optimizeProjectImages(folder: string, progress: (done: number, total: number) => void = () => undefined, mode: ImageCompression = DEFAULT_IMAGE_COMPRESSION): Promise<{ count: number; before: number; after: number }> {
+export async function optimizeProjectImages(folder: string, progress: (done: number, total: number) => void = () => undefined): Promise<{ count: number; before: number; after: number }> {
   const resumed = await finishImageOptimization(folder);
   if (resumed) return resumed;
   const primary = await readFile(path.join(folder, 'project.json'), 'utf8');
@@ -261,7 +199,7 @@ export async function optimizeProjectImages(folder: string, progress: (done: num
         const name = await createNumberedImage(assets, path.basename(source), path.extname(file), destination => copyFile(file, destination, constants.COPYFILE_EXCL));
         const replacement = `assets/${name}`; created.push(path.join(folder, replacement));
         replacements.set(relative, replacement); after += (await stat(file)).size - size;
-      }, mode);
+      });
       progress(++done, paths.size);
     }
     // 先确认离线处理期间项目未被其他实例改写，再准备可以恢复的原子提交。

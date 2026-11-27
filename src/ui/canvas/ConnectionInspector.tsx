@@ -2,6 +2,8 @@
 // 起止头部改为带 SVG 线段与端点形状的可访问选项网格，颜色入口复用统一颜色弹层。
 import type { Editor } from '../../core/editor';
 import { useState } from 'react';
+import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { connectionPoints } from '../../core/connectionGeometry';
 import type { ProjectDocument } from '../../core/document';
 import { arrowHeadStyles, arrowLineStyles } from '../../core/elementStyles';
 import { useTheme } from '../theme/themeStore';
@@ -50,6 +52,24 @@ export function ConnectionInspector({ editor, connections }: { editor: Editor; c
       </select>
       {connection.routing === 'elbow' && <label><input type="checkbox" checked={style.rounded ?? false} onChange={e => update({ rounded: e.target.checked })} />{t('圆角', 'Rounded')}</label>}
     </fieldset>
+    {connections.length === 1 && connection.routing === 'elbow' && <fieldset>
+      <legend>{t('中间拐点', 'Waypoints')}</legend>
+      {(connection.waypoints ?? []).map((point, index) => <div className="waypoint-fields" key={index}>
+        {(['x','y'] as const).map(axis => <label key={axis}>{axis.toUpperCase()}<input type="number" step="any" aria-label={t('拐点', 'Waypoint') + ' ' + (index+1) + ' ' + axis.toUpperCase()} key={point[axis]} defaultValue={Number(point[axis].toFixed(3))} onBlur={e => {
+          const value = e.currentTarget.valueAsNumber;
+          if (Number.isFinite(value)) editor.editConnections([connection.id], current => { if (current.waypoints?.[index]) current.waypoints[index][axis] = value; });
+          else e.currentTarget.value = String(point[axis]);
+        }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}/></label>)}
+        <button aria-label={t('移除拐点', 'Remove waypoint') + ' ' + (index+1)} title={t('移除拐点', 'Remove waypoint')} onClick={() => editor.editConnections([connection.id], current => { current.waypoints?.splice(index,1); if (!current.waypoints?.length) delete current.waypoints; })}><Trash2 size={15}/></button>
+      </div>)}
+      <div className="tool-grid"><button disabled={(connection.waypoints?.length ?? 0) >= 32} onClick={() => {
+        const points = connectionPoints(editor.document, connection);
+        if (points.length < 4) return;
+        const last = points.length-2, x = (points[last-2]+points[last])/2, y = (points[last-1]+points[last+1])/2;
+        editor.editConnections([connection.id], current => { (current.waypoints ??= []).push({x,y}); });
+      }}><Plus size={15}/>{t('添加拐点', 'Add waypoint')}</button>
+      <button disabled={!connection.waypoints?.length} onClick={() => editor.editConnections([connection.id], current => { delete current.waypoints; })}><RotateCcw size={15}/>{t('自动路径', 'Auto route')}</button></div>
+    </fieldset>}
     <fieldset><legend>{t('线型', 'Line style')}</legend>
       <div className="tool-grid">{arrowLineStyles.map(item => <button key={item.id} aria-pressed={(style.dash ?? 'dashed') === item.id} onClick={() => update({ dash: item.id as DashId })}>{item.label}</button>)}</div>
       <label>{t('自定义间隔', 'Custom dash')}<input aria-label={t('自定义间隔', 'Custom dash')} defaultValue={(style.customDash ?? [8, 5]).join(',')} onBlur={e => { const values = e.currentTarget.value.split(',').map(Number); if (values.length >= 2 && values.length <= 8 && values.every(value => Number.isFinite(value) && value > 0 && value <= 100)) update({ dash: 'custom', customDash: values }); }} /></label>

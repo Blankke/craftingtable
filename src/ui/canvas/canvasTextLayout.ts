@@ -4,7 +4,7 @@ import { BoundedCache } from '../../core/boundedCache';
 import type { CSSProperties } from 'react';
 import type { CanvasObject } from '../../core/document';
 import { styleOf } from '../../core/appearance';
-import { canvasTextHtml, escapeTextHtml } from '../../core/canvasText';
+import { canvasTextHtml, escapeTextHtml, isCanvasTextEmpty } from '../../core/canvasText';
 import css from '../styles/canvasText.css?inline';
 import '../styles/canvasText.css';
 
@@ -24,27 +24,61 @@ function textEntry(object: TextObject) {
   if (!entry) { entry = { html: canvasTextHtml(object.text), heights: new BoundedCache(8) }; textCache.set(key, entry); }
   return entry;
 }
-export function canvasTextLayout(object: TextObject) {
+function textMetric(object: TextObject) {
   const style = canvasTextStyle(object), entry = textEntry(object), html = entry.html;
   const vertical = object.writingMode === 'vertical-rl';
-  const styleText = `font-family:${style.fontFamily};font-size:${style.fontSize}px;font-weight:${style.fontWeight};font-style:${style.fontStyle};text-decoration:${style.textDecoration};text-align:${style.textAlign};color:${style.color};writing-mode:${style.writingMode};text-orientation:mixed`;
+  const metricStyle = `font-family:${style.fontFamily};font-size:${style.fontSize}px;font-weight:${style.fontWeight};font-style:${style.fontStyle};text-decoration:${style.textDecoration};text-align:${style.textAlign};writing-mode:${style.writingMode};text-orientation:mixed`;
+  const styleText = metricStyle + ';color:' + style.color;
   // 横排限制宽度并增高；竖排限制高度、从右向左增加列，两者共用同一测量缓存。
   const constraint = vertical ? object.height : object.width;
-  const metricKey = JSON.stringify([constraint, styleText]);
+  // 显示色随主题派生，保留在 SVG 样式中，但不改变换行和文字高度。
+  const metricKey = JSON.stringify([constraint, metricStyle]);
   let extent = entry.heights.get(metricKey);
-  const key = extent === undefined ? JSON.stringify([constraint, styleText, html]) : '';
-  if (extent === undefined) extent = extentCache.get(key);
+  const key = extent === undefined ? JSON.stringify([constraint, metricStyle, html]) : '';
   if (extent === undefined) {
-    const host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none';
-    const size = vertical ? `height:${constraint}px;width:max-content` : `width:${constraint}px`;
-    host.innerHTML = `<div class="canvas-rich-text" style="${escapeTextHtml(styleText + ';' + size)}">${html}</div>`;
-    document.body.append(host);
-    const box = host.firstElementChild!.getBoundingClientRect();
-    extent = Math.ceil(vertical ? box.width : box.height);
-    host.remove(); extentCache.set(key, extent, key.length * 2);
+    extent = extentCache.get(key);
+    if (extent !== undefined) entry.heights.set(metricKey, extent);
   }
-  entry.heights.set(metricKey, extent);
+  return { entry, html, vertical, constraint, styleText, metricKey, key, extent };
+}
+type Metric = ReturnType<typeof textMetric>;
+function measure(metrics: Metric[]) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none';
+  // 批量挂载后统一读取；在首屏逐对象交替写 DOM/读尺寸，会迫使 Chromium 同步布局数百次。
+  for (const metric of metrics) {
+    const child = document.createElement('div');
+    const size = metric.vertical ? `height:${metric.constraint}px;width:max-content` : `width:${metric.constraint}px`;
+    child.className = 'canvas-rich-text'; child.style.cssText = metric.styleText + ';' + size;
+    child.innerHTML = metric.html; host.append(child);
+  }
+  document.body.append(host);
+  try {
+    for (let i = 0; i < metrics.length; i++) {
+      const metric = metrics[i], box = host.children[i].getBoundingClientRect();
+      const extent = Math.ceil(metric.vertical ? box.width : box.height);
+      metric.extent = extent;
+      metric.entry.heights.set(metric.metricKey, extent);
+      extentCache.set(metric.key, extent, metric.key.length * 2);
+    }
+  } finally { host.remove(); }
+}
+export function fitInitialCanvasText(objects: CanvasObject[]) {
+  const pending: Metric[] = [];
+  for (const object of objects) {
+    if (!isTextObject(object) || (object.kind !== 'text' && isCanvasTextEmpty(object.text))) continue;
+    const metric = textMetric(object);
+    if (metric.extent === undefined) pending.push(metric);
+    else metric.entry.heights.set(metric.metricKey, metric.extent);
+    if (pending.length === 128) { measure(pending); pending.length = 0; }
+  }
+  if (pending.length) measure(pending);
+  objects.forEach(fitCanvasText);
+}
+export function canvasTextLayout(object: TextObject) {
+  const metric = textMetric(object);
+  if (metric.extent === undefined) measure([metric]);
+  const { html, styleText, vertical } = metric, extent = metric.extent!;
   const width = vertical ? extent : object.width, height = vertical ? object.height : extent;
   const alignment = styleOf(object).verticalAlign;
   const x = !vertical ? 0 : alignment === 'top' ? object.width - width : alignment === 'bottom' ? 0 : (object.width - width) / 2;

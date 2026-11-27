@@ -16,14 +16,16 @@ import { Mark, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import type { Note } from '../../core/note';
-import { noteAnnotationIds } from '../../core/note';
+import { noteAnnotationIds, noteText } from '../../core/note';
 import { richTextDocumentSchema } from '../../core/richText';
 import type { ProjectDocument } from '../../core/document';
 import { mediaSource } from '../media/mediaSource';
 import { useLanguage } from '../shared/language';
 import { useTheme } from '../theme/themeStore';
 import { colorToHex } from '../../core/theme';
-import { exportNoteMarkdown, renderNoteMarkdown } from '../../core/noteMarkdown';
+import { bindNoteTitles, exportNoteMarkdown, noteBacklinks, portableNoteMarkdown, renderNoteMarkdown, rewriteReferenceText } from '../../core/noteMarkdown';
+import { CommandDialog } from '../shared/CommandDialog';
+import { FileArchive } from 'lucide-react';
 import { NoteAnnotationLinks } from './NoteAnnotationLinks';
 import { FormattingShortcuts, toggleTextList } from '../shared/FormattingShortcuts';
 import { RichTextContextMenu } from '../shared/RichTextContextMenu';
@@ -66,16 +68,25 @@ function updateImageNodes(value: unknown, assets: ProjectDocument['assets']): JS
 }
 
 // 阅读与分屏使用同一套 Markdown 渲染器，保留源字符位置以关联批注。
-function MarkdownPreview({ document, assets, notes, style, onOpenNote }: { document: Note['document']; assets: ProjectDocument['assets']; notes: Note[]; style?: CSSProperties; onOpenNote(id: string): void }) {
+function MarkdownPreview({ document, assets, notes, style, onOpenNote, onBind }: { document: Note['document']; assets: ProjectDocument['assets']; notes: Note[]; style?: CSSProperties; onOpenNote(id: string): void; onBind(from: number, to: number, id: string): void }) {
+  const { t } = useLanguage();
+  const referenceRange = useRef({ from: 0, to: 0 });
+  const [candidates, setCandidates] = useState<Note[]>([]);
   const html = renderNoteMarkdown(document, assets, notes, path => mediaSource(path));
   return <section className="note-markdown-preview" style={style} aria-label="Markdown 预览" onClick={event => {
-    const target = (event.target as Element).closest<HTMLElement>('[data-open-note]');
+    const target = (event.target as Element).closest<HTMLElement>('[data-open-note],[data-ambiguous-note]');
+    if (target?.dataset.ambiguousNote) {
+      referenceRange.current = { from: Number(target.dataset.refFrom), to: Number(target.dataset.refTo) };
+      setCandidates(notes.filter(note => note.name === target.dataset.ambiguousNote!.replace(/\.md$/, '')));
+    }
     if (target?.dataset.openNote) onOpenNote(target.dataset.openNote);
-  }}><article dangerouslySetInnerHTML={{ __html: html }} /></section>;
+  }}><article dangerouslySetInnerHTML={{ __html: html }} />{candidates.length > 0 && <CommandDialog title={t('选择同名笔记', 'Choose a matching note')} fields={[{ key: 'target', label: t('目标笔记', 'Target note'), value: candidates[0].id, options: candidates.map(item => ({ value: item.id, label: item.name + ' · ' + (noteText(item).slice(0, 32) || item.id.slice(0, 8)) })) }]} onClose={() => setCandidates([])} onSubmit={values => { onBind(referenceRange.current.from, referenceRange.current.to, values.target); onOpenNote(values.target); }} />}</section>;
 }
 
-export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = false, onChange, onImportImages, onMoveSelection }: {
+export function NoteEditor({ searchTarget, onSearchHandled, note, assets, notes, onOpenNote, initialReadMode = false, onChange, onRename, onImportImages, onMoveSelection }: {
+  searchTarget?: import('../../core/projectSearch').SearchHit | null; onSearchHandled?(): void;
   note: Note; assets: ProjectDocument['assets']; notes: Note[]; onOpenNote(id: string): void; initialReadMode?: boolean;
+  onRename(name: string, references: Map<string, Note['document']>): void;
   onChange(change: (draft: Note) => void): void; onImportImages(files: File[]): Promise<ProjectDocument['assets']>;
   onMoveSelection?(targetId: string, remaining: Note['document'], selected: Note['document']): void;
 }) {
@@ -85,8 +96,9 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
   const [readingSelection, setReadingSelection] = useState<{ from: number; to: number; left: number; top: number } | null>(null);
   const [readMode, setReadMode] = useState(initialReadMode);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [assistOpen, setAssistOpen] = useState(true);
-  const [assistTab, setAssistTab] = useState<'outline' | 'comments'>('outline');
+  // 未操作辅助栏时随实际列宽折叠，用户手动打开后保留当前意图。
+  const [assistOpen, setAssistOpen] = useState<boolean | null>(null);
+  const [assistTab, setAssistTab] = useState<'outline' | 'comments' | 'backlinks'>('outline');
   const [typographyOpen, setTypographyOpen] = useState(false);
   const [annotationWidth, setAnnotationWidth] = useState(248);
   const [previewWidth, setPreviewWidth] = useState(420);
@@ -217,6 +229,17 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
   const matches = editor ? findNoteMatches(editor.state.doc, query) : [];
   const currentMatch = Math.min(matchIndex, Math.max(0, matches.length - 1));
   useEffect(() => {
+    if (!editor || !searchTarget || searchTarget.id !== note.id) return;
+    const text = searchTarget.query;
+    if (text) {
+      setReadMode(false); setFindOpen(true); setQuery(text); setMatchIndex(0);
+      const first = findNoteMatches(editor.state.doc, text)[0];
+      if (first) editor.commands.setTextSelection(first);
+      requestAnimationFrame(() => paperRef.current?.querySelector('.note-search-match.is-current')?.scrollIntoView({ block: 'center' }));
+    }
+    onSearchHandled?.();
+  }, [editor, searchTarget, note.id]);
+  useEffect(() => {
     if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(noteSearchKey, { query: findOpen ? query : '', current: currentMatch }));
   }, [editor, query, findOpen, currentMatch]);
   const typo = note.typography;
@@ -271,6 +294,7 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
   };
   const setFontFamily = (fontFamily: string) => runSelectionCommand(active => { active.chain().setFontFamily(fontFamily).run(); });
   const setFontSize = (fontSize: string) => runSelectionCommand(active => { active.chain().setFontSize(`${fontSize}px`).run(); });
+  const bindLink = (from: number, to: number, id: string) => onChange(draft => { draft.document = rewriteReferenceText(draft.document, [{ from, to, value: id }]); });
   const used = noteAnnotationIds(note.document);
   const annotations = note.annotations.filter(annotation => annotation.orphaned || used.has(annotation.id));
   const outline: { text: string; level: number; position: number }[] = [];
@@ -299,20 +323,23 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
     editor.view.dispatch(transaction);
     editor.view.dispatch(closeHistory(editor.state.tr));
   };
-  const exportNote = async () => {
+  const exportNote = async (format: 'md' | 'zip') => {
     if (!editor) return;
-    const body = exportNoteMarkdown(note.document, assets);
-    try { await window.workbench!.exportNote({ name: note.name, markdown: `# ${note.name}\n\n${body}` }); }
+    try {
+      const output = format === 'zip' ? portableNoteMarkdown(note, assets) : { markdown: '# ' + note.name + '\n\n' + exportNoteMarkdown(note.document, assets), assetPaths: [] };
+      await window.workbench!.exportNote({ name: note.name, format, ...output });
+    }
     catch (cause) { setError(t('导出失败', 'Export failed') + `: ${String(cause)}`); }
   };
-  const showAssist = assistOpen && !focusMode;
+  const overlayAssist = layoutWidth < 880;
+  const showAssist = (assistOpen ?? !overlayAssist) && !focusMode;
   const assistMax = Math.max(200, layoutWidth - (previewOpen ? 490 : 325));
   const assistWidth = Math.min(annotationWidth, assistMax);
-  const mainWidth = layoutWidth - (showAssist ? assistWidth + 5 : 0);
+  const mainWidth = layoutWidth - (showAssist && !overlayAssist ? assistWidth + 5 : 0);
   const splitMax = Math.max(240, mainWidth - 245);
   const splitWidth = Math.min(previewWidth, splitMax);
-  // 版心以实际正文列为依据，分屏时至少保留 208px 文字区域。
-  const paperMargin = Math.min(typo.marginX, Math.max(8, (paperViewportWidth - 208) / 2));
+  // 尽量给正文保留 520px；更窄的分屏先收紧边距，再允许文字自然换行。
+  const paperMargin = Math.min(typo.marginX, Math.max(8, (paperViewportWidth - 520) / 2));
   const characters = editor?.state.doc.textContent.replace(/\s/g, '').length ?? 0;
   const zoomBy = (delta: number) => setZoom(value => Math.max(75, Math.min(150, value + delta)));
   const formatActions = [
@@ -335,7 +362,8 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
         <IconButton icon={focusMode ? Minimize2 : Maximize2} label={focusMode ? t('退出专注模式', 'Exit focus mode') : t('专注模式', 'Focus mode')} aria-pressed={focusMode} onClick={() => setFocusMode(value => !value)} />
         <span className="toolbar-divider" />
         <button className="note-reading-button" aria-label={readMode ? t('编辑模式', 'Edit') : t('渲染模式', 'Read')} aria-pressed={readMode} onClick={() => { setReadMode(value => !value); setPreviewOpen(false); setFindOpen(false); setImageSelection(null); }}>{readMode ? <PenLine size={15} /> : <BookOpen size={15} />}{readMode ? t('编辑', 'Edit') : t('阅读', 'Read')}</button>
-        <IconButton icon={Download} label={t('导出 Markdown', 'Export Markdown')} onClick={exportNote} />
+        <IconButton icon={Download} label={t('导出 Markdown', 'Export Markdown')} onClick={() => void exportNote('md')} />
+        <IconButton icon={FileArchive} label={t('导出 Markdown 与附件', 'Export Markdown with attachments')} onClick={() => void exportNote('zip')} />
       </div>
     </div>
     {!readMode && <div className="note-toolbar" role="toolbar" aria-label={t('正文格式', 'Text formatting')}>
@@ -377,11 +405,11 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
     {!readMode && editor?.isActive('table') && <div className="note-table-toolbar"><span>{t('表格', 'Table')}</span><button onClick={() => editor.chain().focus().addRowAfter().run()}>{t('添加行', 'Add row')}</button><button onClick={() => editor.chain().focus().addColumnAfter().run()}>{t('添加列', 'Add column')}</button><button onClick={() => editor.chain().focus().deleteRow().run()}>{t('删除行', 'Delete row')}</button><button onClick={() => editor.chain().focus().deleteColumn().run()}>{t('删除列', 'Delete column')}</button><button onClick={() => editor.chain().focus().deleteTable().run()}>{t('删除表格', 'Delete table')}</button></div>}
     {findOpen && <div className="note-findbar"><Search size={16} /><input ref={findRef} aria-label={t('查找内容', 'Find text')} placeholder={t('查找内容', 'Find text')} value={query} onChange={event => { setQuery(event.target.value); setMatchIndex(0); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); moveMatch(event.shiftKey ? -1 : 1); } }} /><span className="note-find-count">{matches.length ? currentMatch + 1 : 0} / {matches.length}</span><IconButton icon={ArrowUp} label={t('上一个结果', 'Previous result')} disabled={!matches.length} onClick={() => moveMatch(-1)} /><IconButton icon={ArrowDown} label={t('下一个结果', 'Next result')} disabled={!matches.length} onClick={() => moveMatch(1)} /><input aria-label={t('替换为', 'Replace with')} placeholder={t('替换为', 'Replace with')} value={replacement} onChange={event => setReplacement(event.target.value)} /><button disabled={!matches.length} onClick={() => replaceMatches(false)}>{t('替换', 'Replace')}</button><button disabled={!matches.length} onClick={() => replaceMatches(true)}>{t('全部替换', 'Replace all')}</button><IconButton icon={X} label={t('关闭查找', 'Close find')} onClick={() => setFindOpen(false)} /></div>}
     {error && <div className="note-error" role="alert">{error}<IconButton icon={X} label={t('关闭提示', 'Dismiss')} onClick={() => setError('')} /></div>}
-    <div ref={layoutRef} className={`note-layout${previewOpen ? ' note-layout-preview' : ''}${layoutWidth < 720 ? ' is-compact' : ''}`}>
+    <div ref={layoutRef} className={`note-layout${previewOpen ? ' note-layout-preview' : ''}${layoutWidth < 720 ? ' is-compact' : ''}${overlayAssist ? ' assist-overlay' : ''}`}>
       <div className="note-main-panes">
       <div ref={paperRef} className={`note-paper${ruled ? ' is-ruled' : ''}`} style={{ fontSize: typo.fontSize * zoom / 100, fontFamily: typo.fontFamily, ['--note-line-height' as string]: typo.lineHeight, ['--note-rule' as string]: `${ruleSpacing * zoom / 100}px`, ['--note-margin-x' as string]: `${paperMargin}px`, ['--note-margin-y' as string]: `${typo.marginY}px` }}>
-        <input className="note-title" aria-label={t('笔记名称', 'Note name')} value={note.name} onChange={event => onChange(draft => { draft.name = event.target.value; })} />
-        {readMode ? <MarkdownPreview document={note.document} assets={assets} notes={notes} onOpenNote={onOpenNote} /> : <EditorContent editor={editor} className="note-text note-tiptap" onKeyDown={event => {
+        <input className="note-title" aria-label={t('笔记名称', 'Note name')} value={note.name} onChange={event => onRename(event.target.value, bindNoteTitles(notes, [note.name, event.target.value]))} />
+        {readMode ? <MarkdownPreview onBind={bindLink} document={note.document} assets={assets} notes={notes} onOpenNote={onOpenNote} /> : <EditorContent editor={editor} className="note-text note-tiptap" onKeyDown={event => {
           if (event.key !== ' ' || !editor) return;
           const before = editor.state.selection.$from.parent.textBetween(0, editor.state.selection.$from.parentOffset, '\n', '\0');
           if (/^(#{1,6}|[-*+]|\d+\.)$/.test(before)) { event.preventDefault(); editor.view.dispatch(editor.state.tr.insertText(' ')); }
@@ -391,16 +419,19 @@ export function NoteEditor({ note, assets, notes, onOpenNote, initialReadMode = 
           {(['left', 'center', 'right'] as const).map(align => <button key={align} disabled={readMode} aria-pressed={imageSelection.align === align} onMouseDown={event => event.preventDefault()} onClick={() => { setImageSelection({ ...imageSelection, align }); updateSelectedImage({ align }); }}>{t(({ left: '左', center: '中', right: '右' })[align], align)}</button>)}
         </div>}
       </div>
-      {previewOpen && <><PanelResizeHandle label={t('调整预览宽度', 'Resize preview')} value={splitWidth} min={240} max={splitMax} direction={-1} onChange={setPreviewWidth} onReset={() => setPreviewWidth(420)} /><MarkdownPreview document={note.document} assets={assets} notes={notes} onOpenNote={onOpenNote} style={{ flex: `0 0 ${splitWidth}px` }} /></>}
+      {previewOpen && <><PanelResizeHandle label={t('调整预览宽度', 'Resize preview')} value={splitWidth} min={240} max={splitMax} direction={-1} onChange={setPreviewWidth} onReset={() => setPreviewWidth(420)} /><MarkdownPreview onBind={bindLink} document={note.document} assets={assets} notes={notes} onOpenNote={onOpenNote} style={{ flex: `0 0 ${splitWidth}px` }} /></>}
       </div>
-      {showAssist && <><PanelResizeHandle label={t('调整辅助栏宽度', 'Resize assistant panel')} value={assistWidth} min={200} max={assistMax} direction={-1} onChange={setAnnotationWidth} onReset={() => setAnnotationWidth(248)} />
-        <aside className="note-assist" style={{ width: assistWidth }}>
-          <div className="note-assist-tabs line-tabs" role="tablist" aria-label={t('笔记辅助栏', 'Note assistant panel')}><button role="tab" aria-selected={assistTab === 'outline'} onClick={() => setAssistTab('outline')}>{t('目录', 'Outline')}</button><button role="tab" aria-selected={assistTab === 'comments'} onClick={() => setAssistTab('comments')}>{t('批注', 'Comments')}<span>{annotations.length || ''}</span></button><IconButton icon={X} label={t('收起辅助栏', 'Close assistant panel')} onClick={() => setAssistOpen(false)} /></div>
+      {showAssist && <>{!overlayAssist && <PanelResizeHandle label={t('调整辅助栏宽度', 'Resize assistant panel')} value={assistWidth} min={200} max={assistMax} direction={-1} onChange={setAnnotationWidth} onReset={() => setAnnotationWidth(248)} />}
+        <aside className="note-assist" style={{ width: assistWidth }} onKeyDown={event => { if (overlayAssist && event.key === 'Escape') { setAssistOpen(false); paperRef.current?.querySelector<HTMLInputElement>('.note-title')?.focus(); } }}>
+          <div className="note-assist-tabs line-tabs" role="tablist" aria-label={t('笔记辅助栏', 'Note assistant panel')}><button role="tab" aria-selected={assistTab === 'outline'} onClick={() => setAssistTab('outline')}>{t('目录', 'Outline')}</button><button role="tab" aria-selected={assistTab === 'comments'} onClick={() => setAssistTab('comments')}>{t('批注', 'Comments')}<span>{annotations.length || ''}</span></button><button role="tab" aria-selected={assistTab === 'backlinks'} onClick={() => setAssistTab('backlinks')}>{t('反链', 'Backlinks')}</button><IconButton icon={X} label={t('收起辅助栏', 'Close assistant panel')} onClick={() => setAssistOpen(false)} /></div>
           {assistTab === 'outline' ? <nav className="note-outline" aria-label={t('文档大纲', 'Document outline')}>
             <button className="outline-title" onClick={() => paperRef.current?.scrollTo({ top: 0 })}>{note.name || t('未命名笔记', 'Untitled note')}</button>
             {outline.map(heading => <button key={heading.position} style={{ paddingLeft: 16 + (heading.level - 1) * 14 }} onClick={() => jumpTo(heading.position)} title={heading.text}>{heading.text || t('空标题', 'Empty heading')}</button>)}
             {!outline.length && <p className="editor-empty">{t('暂无标题', 'No headings')}</p>}
-          </nav> : <div className="note-annotations">
+          </nav> : assistTab === 'backlinks' ? <nav className="note-outline" aria-label={t('引用这篇笔记', 'Notes linking here')}>{(() => {
+            const sources = noteBacklinks(notes, note.id);
+            return sources.length ? sources.map(source => <button key={source.id} onClick={() => onOpenNote(source.id)}>{source.name}</button>) : <p className="editor-empty">{t('暂无反向链接', 'No backlinks')}</p>;
+          })()}</nav> : <div className="note-annotations">
             {annotations.length === 0 && <div className="note-comments-empty"><MessageSquare size={24} strokeWidth={1.4} /><span>{t('暂无批注', 'No comments')}</span><button disabled={editor?.state.selection.empty} onMouseDown={event => event.preventDefault()} onClick={addAnnotation}><Plus size={14} />{t('添加批注', 'Add comment')}</button></div>}
             {annotations.map((annotation, index) => <div key={annotation.id} data-annotation-card={annotation.id} style={{ ['--annotation-color' as string]: annotation.color }} className={`note-annotation${activeAnnotation === annotation.id ? ' is-active' : ''}`}>
               <div className="annotation-heading"><button onClick={() => { paperRef.current?.querySelector<HTMLElement>(`[data-note-annotation="${annotation.id}"]`)?.scrollIntoView({ block: 'center' }); setActiveAnnotation(annotation.id); }}><MessageSquare size={13} />{t('批注', 'Comment')} {index + 1}</button><IconButton icon={Trash2} label={t('删除批注', 'Delete annotation')} onClick={() => removeAnnotation(annotation.id)} /></div>

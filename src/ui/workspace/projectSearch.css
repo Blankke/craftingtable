@@ -1,0 +1,11 @@
+.project-search-dialog { width: min(540px, 90vw); max-height: 74vh; padding: 0; color: var(--wb-foreground); background: var(--wb-card); border: 1px solid var(--wb-border); border-radius: 8px; box-shadow: 0 12px 40px #0003; }
+.project-search-dialog::backdrop { background: #0005; }
+.project-search-input { display: flex; align-items: center; gap: 10px; padding: 12px; }
+.project-search-input input { flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; }
+.project-search-dialog [role=listbox] { overflow-y: auto; max-height: 53vh; }
+.project-search-dialog [role=option] { width: 100%; display: flex; gap: 10px; padding: 8px 12px; align-items: center; text-align: left; color: inherit; background: transparent; border: 0; }
+.project-search-dialog [role=option][aria-selected=true], .project-search-dialog [role=option]:hover { background: var(--wb-hover); }
+.project-search-dialog [role=option] span { flex: 1; min-width: 0; }
+.project-search-dialog strong, .project-search-dialog small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-search-dialog small, .project-search-dialog p { color: var(--wb-muted-foreground); }
+.project-search-dialog p { padding: 0 12px 8px; }

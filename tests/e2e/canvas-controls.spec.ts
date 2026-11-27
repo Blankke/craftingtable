@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { newDocument, type ProjectDocument } from '../../src/core/document';
-import { canvasTextFromPlainText } from '../../src/core/canvasText';
+import { canvasTextFromPlainText, canvasTextPlainText } from '../../src/core/canvasText';
 
 for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`画布控件 ${theme} ${scale * 100}%`, async ({}, info) => {
   test.setTimeout(90_000);
@@ -74,8 +74,13 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`画�
     const input = page.getByRole('textbox', { name: '编辑画布文字', exact: true });
     await expect(input).toBeVisible(); await expect(input).toHaveCSS('writing-mode', 'vertical-rl');
     const edited = '窗外的雨慢慢停了。早上七点半。记录雨后的声音。';
-    await input.fill(edited); await capture('vertical-editing'); await input.press('Control+Enter');
-    await expect(input).toHaveCount(0); await expect.poll(async () => JSON.stringify((await saved()).objects[2])).toContain(edited);
+    await input.fill(edited); await expect(input).toHaveText(edited);
+    await capture('vertical-editing'); await input.press('Control+Enter');
+    await expect(input).toHaveCount(0);
+    await expect.poll(async () => {
+      const object = (await saved()).objects[2];
+      return object.kind === 'text' ? canvasTextPlainText(object.text) : null;
+    }).toBe(edited);
     await page.getByRole('button', { name: '‹ 项目', exact: true }).click(); await page.getByRole('button', { name: doc.name, exact: true }).click();
     await page.locator('.canvas canvas').first().waitFor(); await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.mouse.dblclick(canvas.x + 310, canvas.y + 410); await expect(input).toHaveText(edited); await expect(input).toHaveCSS('writing-mode', 'vertical-rl');

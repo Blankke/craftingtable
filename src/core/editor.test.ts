@@ -2,6 +2,8 @@ import { canvasTextFromPlainText } from './canvasText';
 import { describe, expect, it } from 'vitest';
 import { Editor } from './editor';
 import { newDocument, resolveAnchor } from './document';
+import { copyCanvasSelection, pasteCanvasSelection } from './canvasClipboard';
+import { newNote } from './note';
 
 describe('时间锚点与撤销', () => {
   it('显示比例与裁剪相互独立，裁剪外连接可恢复', () => {
@@ -115,18 +117,54 @@ describe('时间锚点与撤销', () => {
     editor.undo();
     expect(editor.document.objects.map(item => [item.x, item.y])).toEqual([[0, 0], [100, 0], [200, 0]]);
   });
-  it('被引用的素材不能移除，删除实例后移除仍可撤销', () => {
+  it('剪切最后一个摆放时清理素材，粘贴或撤销恢复图片，重做同步移除', () => {
     const document = newDocument('素材');
     const assetId = crypto.randomUUID(), objectId = crypto.randomUUID();
     document.assets.push({ id: assetId, name: 'image.png', path: 'assets/image.png', kind: 'image', status: 'ready' });
     document.objects.push({ id: objectId, kind: 'image', assetId, x: 0, y: 0, width: 100, height: 100, groupId: null });
     const editor = new Editor(document);
-    expect(() => editor.removeAsset(assetId)).toThrow('素材仍被画布对象引用');
+    const copied = copyCanvasSelection(editor, [objectId]);
     editor.deleteObjects([objectId]);
-    editor.removeAsset(assetId);
     expect(editor.document.assets).toHaveLength(0);
     editor.undo();
     expect(editor.document.assets).toHaveLength(1);
+    editor.redo(); expect(editor.document.assets).toHaveLength(0);
+    pasteCanvasSelection(editor, copied);
+    expect(editor.document.objects[0]).toMatchObject({ kind: 'image', assetId });
+    expect(editor.document.assets).toEqual(document.assets);
+  });
+  it('从素材库移除图片会删除所有独立摆放和叠图成员，保留其他照片和锁定对象', () => {
+    const document = newDocument('图片共享');
+    const [a, b] = ['甲', '乙'].map(name => ({ id: crypto.randomUUID(), name, kind: 'image' as const, path: 'assets/' + name + '.png', status: 'ready' as const }));
+    document.assets = [a, b];
+    const [one, two, other] = [a, a, b].map((asset, x) => ({ id: crypto.randomUUID(), kind: 'image' as const, assetId: asset.id, x, y: 0, width: 80, height: 80, groupId: null }));
+    document.objects = [one, two, other];
+    const editor = new Editor(document);
+    editor.stackImages([two.id, other.id]);
+    editor.setLocked([one.id], true);
+    expect(() => editor.removeAsset(a.id)).toThrow('锁定');
+    editor.setLocked([one.id], false);
+    const before = editor.document;
+    editor.removeAsset(a.id);
+    expect(editor.document.objects).toHaveLength(1);
+    expect(editor.document.objects[0]).toMatchObject({ id: other.id, kind: 'image', assetId: b.id });
+    expect(editor.document.assets).toEqual([b]);
+    editor.undo(); expect(editor.document.objects).toEqual(before.objects); expect(editor.document.assets).toEqual(before.assets);
+  });
+  it.each(['![[场景 图.png|240]]', '![照片](./assets/%E5%9C%BA%E6%99%AF%20%E5%9B%BE.png)', '正文[^1]\n\n[^1]: ![[场景 图.png]]', '结构化图片'])('画布最后一张删除后仍保护笔记图片 %s', source => {
+    const document = newDocument('笔记照片');
+    const image = { id: crypto.randomUUID(), name: '场景 图.png', path: 'assets/场景 图.png', kind: 'image' as const, status: 'ready' as const };
+    document.assets.push(image);
+    const id = crypto.randomUUID(), note = newNote('剪报');
+    note.document.content = source === '结构化图片' ? [{ type: 'projectImage', attrs: { assetId: image.id } }]
+      : [{ type: 'paragraph', content: [{ type: 'text', text: source }] }];
+    document.notes.push(note);
+    document.objects.push({ id, kind: 'image', assetId: image.id, x: 0, y: 0, width: 80, height: 80, groupId: null });
+    const editor = new Editor(document);
+    editor.deleteObjects([id]); expect(editor.document.assets).toEqual([image]);
+    expect(() => editor.removeAsset(image.id)).toThrow('笔记');
+    const noteObject = editor.addNoteObject(note.id, { x: 40, y: 40 });
+    expect(copyCanvasSelection(editor, [noteObject]).assets).toEqual([image]);
   });
   it('移动标记保持时间锚点，删除标记同时删除相关连线且可撤销', () => {
     const document = newDocument('标记');

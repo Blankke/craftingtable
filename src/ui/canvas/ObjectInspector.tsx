@@ -34,19 +34,20 @@ export function ObjectInspector({ editor, objects, assets, requestedTab = '样�
   const adjustmentFields = shapeAdjustmentHandles(object).flatMap(handle => handle.id === 'tail'
     ? [{ key: 'tailX' as keyof ShapeAdjustments, label: '引出角 X（%）', value: handle.x / object.width, min: -100, max: 200 }, { key: 'tailY' as keyof ShapeAdjustments, label: '引出角 Y（%）', value: handle.y / object.height, min: -100, max: 200 }]
     : [{ key: handle.id as keyof ShapeAdjustments, label: `${handle.label}（%）`, value: handle.id === 'radius' ? handle.x / Math.min(object.width, object.height) : handle.id === 'inset' ? handle.x / object.width : handle.id === 'shaft' ? adjustments.shaft ?? .5 : adjustments.head ?? .4, min: ['shaft', 'head'].includes(handle.id) ? 10 : 0, max: handle.id === 'radius' ? 50 : handle.id === 'inset' ? 45 : 90 }]);
-  const update = (change: (target: CanvasObject) => void) => editor.execute(draft => draft.objects.filter(item => objects.some(o => o.id === item.id)).forEach(change));
+  const ids = objects.map(item => item.id);
+  const update = (change: (target: CanvasObject) => void) => editor.editObjects(ids, change);
   const updateStyle = (patch: Partial<typeof style>) => update(target => { target.style = { ...styleOf(target), ...patch }; });
-  const previewUpdate = (change: (target: CanvasObject) => void) => editor.preview(draft => draft.objects.filter(item => objects.some(object => object.id === item.id)).forEach(change));
+  const previewUpdate = (change: (target: CanvasObject) => void) => editor.editObjects(ids, change, 'preview');
   const previewStyle = (patch: Partial<typeof style>) => previewUpdate(target => { target.style = { ...styleOf(target), ...patch }; });
-  const previewPosition = (axis: 'x' | 'y', value: number) => editor.preview(draft => {
-    const source = draft.objects.find(item => item.id === object.id)!;
+  const previewPosition = (axis: 'x' | 'y', value: number) => {
+    const base = editor.committedDocument;
+    const source = base.objects.find(item => item.id === object.id)!;
     const delta = value - source[axis];
-    const ids = editor.expandObjectIds(objects.map(item => item.id), draft);
-    for (const target of draft.objects.filter(item => ids.has(item.id))) {
+    editor.editObjects(editor.expandObjectIds(ids, base), target => {
       target[axis] += delta;
       if (target.kind === 'stroke') target.points = target.points.map(point => ({ ...point, [axis]: point[axis] + delta }));
-    }
-  });
+    }, 'preview');
+  };
   const resetStyle = () => update(target => { delete target.style; });
   const crop = object.kind === 'image' ? object.crop ?? { x: 0, y: 0, width: 1, height: 1 } : null;
   const cropField = (field: 'x' | 'y' | 'width' | 'height', value: number) => previewUpdate(target => {
@@ -83,7 +84,7 @@ export function ObjectInspector({ editor, objects, assets, requestedTab = '样�
   return <fieldset className="object-inspector" disabled={objects.some(object => object.locked)} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
     <fieldset className="object-geometry"><legend>{t('位置与尺寸', 'Position and size')}</legend><NumberField editor={editor} label="X" value={object.x} onPreview={x => previewPosition('x', x)} />
       <NumberField editor={editor} label="Y" value={object.y} onPreview={y => previewPosition('y', y)} />
-      <NumberField editor={editor} label={t('旋转（°）', 'Rotation (°)')} value={object.rotation ?? 0} min={-360} max={360} onPreview={rotation => editor.preview(draft => { draft.objects.filter(item => objects.some(o => o.id === item.id)).forEach(target => { target.rotation = rotation || undefined; }); })} />
+      <NumberField editor={editor} label={t('旋转（°）', 'Rotation (°)')} value={object.rotation ?? 0} min={-360} max={360} onPreview={rotation => previewUpdate(target => { target.rotation = rotation || undefined; })} />
       {object.kind !== 'media' && <><NumberField editor={editor} label={t('宽度', 'Width')} value={object.width} min={12} onPreview={width => previewUpdate(target => resizeObject(target, width, target.height))} /><NumberField editor={editor} label={t('高度', 'Height')} value={object.height} min={12} onPreview={height => previewUpdate(target => resizeObject(target, target.width, height, 'height'))} /></>}
       {isShapeObject(object) && <label><span><input type="checkbox" aria-label={t('锁定标准比例', 'Lock standard proportions')} checked={object.aspectLocked === true} onChange={event => update(target => lockStandardShape(target, event.target.checked))} />{t('锁定标准比例', 'Lock standard proportions')}</span></label>}
     </fieldset>

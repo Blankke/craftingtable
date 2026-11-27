@@ -13,78 +13,14 @@ import type { Note } from './note';
 import type { RichTextDocument, RichTextNode } from './richText';
 import type { ProjectDocument } from './document';
 
-type TextMark = NonNullable<RichTextNode['marks']>[number];
-type MarkdownSource = { text: string; positions: number[]; marks: Map<number, TextMark[]> };
+import { assetDestination, findAsset, noteMarkdownSource, registerNoteReferences, type MarkdownSource } from './noteSource';
+export { noteMarkdownSource } from './noteSource';
 type RenderContext = MarkdownSource & { assets: ProjectDocument['assets']; notes: Pick<Note, 'id' | 'name'>[]; mediaUrl(path: string): string };
 const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-
-/** 正文、阅读映射和导出共用序列化规则；手写语法不转义，生成的符号没有正文位置。 */
-export function noteMarkdownSource(document: RichTextDocument, exportAssets?: ProjectDocument['assets']): MarkdownSource {
-  const marks = new Map<number, TextMark[]>();
-  type Fragment = { text: string; positions: number[] };
-  const literal = (text: string): Fragment => ({ text, positions: Array(text.length).fill(-1) });
-  const join = (...parts: Fragment[]): Fragment => ({ text: parts.map(part => part.text).join(''), positions: parts.flatMap(part => part.positions) });
-  const prefixLines = (part: Fragment, first: string, rest = first): Fragment => {
-    const pieces: Fragment[] = [];
-    let offset = 0;
-    for (const line of part.text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
-      pieces.push(literal(offset === 0 ? first : rest), { text: line, positions: part.positions.slice(offset, offset + line.length) });
-      offset += line.length;
-    }
-    return join(...pieces);
-  };
-  const sizeOf = (node: RichTextNode): number => node.type === 'text' ? (node.text ?? '').length : ['projectImage', 'hardBreak', 'horizontalRule'].includes(node.type) ? 1 : 2 + (node.content ?? []).reduce((size, child) => size + sizeOf(child), 0);
-  const visit = (node: RichTextNode, position: number): Fragment => {
-    if (node.type === 'text') {
-      const text = node.text ?? '';
-      let result: Fragment = { text, positions: Array.from({ length: text.length }, (_, index) => position + index) };
-      result.positions.forEach(at => { if (node.marks?.length) marks.set(at, node.marks); });
-      if (exportAssets) for (const mark of node.marks ?? []) {
-        const delimiter = ({ bold: '**', italic: '*', strike: '~~', highlight: '==', code: String.fromCharCode(96) } as Record<string, string>)[mark.type];
-        if (delimiter) result = join(literal(delimiter), result, literal(delimiter));
-        if (mark.type === 'underline') result = join(literal('<u>'), result, literal('</u>'));
-        if (mark.type === 'link') result = join(literal('['), result, literal('](' + encodeURI(String(mark.attrs?.href ?? '')).replace(/\(/g, '%28').replace(/\)/g, '%29') + ')'));
-      }
-      return result;
-    }
-    if (node.type === 'hardBreak') return literal('\n');
-    if (node.type === 'horizontalRule') return literal('\n---\n');
-    if (node.type === 'projectImage') {
-      const asset = exportAssets?.find(asset => asset.id === node.attrs?.assetId);
-      // 导出引用项目相对路径；阅读时保留稳定素材 ID 和图片排版信息。
-      return literal(exportAssets ? '\n![图片](' + encodeURI(asset?.path ?? '') + ')\n' : '\n![[' + node.attrs?.assetId + '|' + (node.attrs?.width ?? 320) + '|' + (node.attrs?.align ?? 'center') + ']]\n');
-    }
-    let offset = position + 1;
-    const children = (node.content ?? []).map(child => { const part = visit(child, offset); offset += sizeOf(child); return part; });
-    let result = join(...children);
-    if (node.type === 'heading') return join(literal('#'.repeat(Number(node.attrs?.level) || 1) + ' '), result, literal('\n'));
-    if (node.type === 'paragraph') return join(result, literal('\n'));
-    if (node.type === 'codeBlock') {
-      const fence = String.fromCharCode(96).repeat(Math.max(3, ...[...result.text.matchAll(/\x60+/g)].map(match => match[0].length + 1)));
-      return join(literal('\n' + fence + (node.attrs?.language ?? '') + '\n'), result, literal('\n' + fence + '\n'));
-    }
-    if (node.type === 'blockquote') return prefixLines(result, '> ');
-    if (['bulletList', 'orderedList', 'taskList'].includes(node.type)) {
-      result = join(...children.map((part, index) => {
-        const item = node.content![index];
-        const prefix = node.type === 'orderedList' ? String((Number(node.attrs?.start) || 1) + index) + '. ' : node.type === 'taskList' ? '- [' + (item.attrs?.checked ? 'x' : ' ') + '] ' : '- ';
-        return prefixLines(part, prefix, ' '.repeat(prefix.length));
-      }));
-      result = join(literal('\n'), result, literal('\n'));
-    }
-    if (node.type === 'tableCell' || node.type === 'tableHeader') {
-      const trim = result.text.endsWith('\n') ? 1 : 0;
-      return { text: result.text.slice(0, trim ? -1 : undefined).replace(/\n/g, ' '), positions: trim ? result.positions.slice(0, -1) : result.positions };
-    }
-    if (node.type === 'tableRow') {
-      result = join(literal('| '), ...children.flatMap(child => [child, literal(' | ')]), literal('\n'));
-      if (node.content?.some(cell => cell.type === 'tableHeader')) result = join(result, literal('|' + children.map(() => ' --- |').join('') + '\n'));
-    }
-    return result;
-  };
-  let position = 0;
-  const fragments = document.content.map(node => { const result = visit(node, position); position += sizeOf(node); return result; });
-  return { ...join(...fragments), marks };
+type NoteIdentity = Pick<Note, 'id' | 'name'>;
+function matchingNotes(target: string, notes: NoteIdentity[]) {
+  const exact = notes.find(note => note.id === target);
+  return exact ? [exact] : notes.filter(note => note.name === target.replace(/\.md$/, ''));
 }
 
 export function exportNoteMarkdown(document: RichTextDocument, assets: ProjectDocument['assets']): string {
@@ -99,22 +35,17 @@ const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true, high
   return hljs.getLanguage(language) ? hljs.highlight(code, { language, ignoreIllegals: true }).value : escape(code);
 } }).use(footnote).use(mark).use(tasks, { enabled: false }).use(texmath, { engine: katex, delimiters: 'dollars', katexOptions: { throwOnError: false, trust: false, strict: 'ignore' } });
 
-// 附件按项目内 ID、相对路径或文件名解析，不读取任意本地路径。
-function findAsset(target: string, assets: ProjectDocument['assets']) {
-  let decoded = target;
-  try { decoded = decodeURIComponent(target); } catch { /* 不合法转义按字面匹配。 */ }
-  return assets.find(asset => asset.id === decoded || asset.path === decoded.replace(/^\.\//, '') || asset.name === decoded);
-}
-markdown.inline.ruler.before('image', 'obsidian_reference', (state, silent) => {
-  const match = /^(!?)\[\[([^\]\n]+)\]\]/.exec(state.src.slice(state.pos));
-  if (!match) return false;
-  if (!silent) {
-    const token = state.push(match[1] ? 'note_embed' : 'note_link', '', 0);
-    token.content = match[2]; token.meta = { raw: match[0] };
-  }
-  state.pos += match[0].length;
+// 用标准图片规则解析引用式、嵌套括号等语法，并记录整段源文本供便携导出改写。
+const imageRules = new MarkdownIt().inline.ruler;
+imageRules.enableOnly(['image']);
+const parseImage = imageRules.getRules('')[0];
+markdown.inline.ruler.at('image', (state, silent) => {
+  const start = state.pos;
+  if (!parseImage(state, silent)) return false;
+  if (!silent) state.tokens[state.tokens.length - 1].meta = { raw: state.src.slice(start, state.pos) };
   return true;
 });
+registerNoteReferences(markdown);
 markdown.renderer.rules.note_embed = (tokens, index, _options, rawEnv) => {
   const env = rawEnv as RenderContext;
   const [target, width, align] = tokens[index].content.split('|');
@@ -126,8 +57,13 @@ markdown.renderer.rules.note_embed = (tokens, index, _options, rawEnv) => {
 markdown.renderer.rules.note_link = (tokens, index, _options, rawEnv) => {
   const env = rawEnv as RenderContext;
   const [target, alias] = tokens[index].content.split('|');
-  const note = env.notes.find(note => note.id === target || note.name === target.replace(/\.md$/, ''));
-  return note ? `<button class="note-wikilink" data-open-note="${note.id}">${escape(alias ?? target)}</button>` : `<span class="note-missing-link">${escape(alias ?? target)}</span>`;
+  const candidates = matchingNotes(target, env.notes);
+  if (candidates.length > 1) {
+    const start = Number(tokens[index].meta?.sourceOffset) + 2;
+    return `<button class="note-wikilink" data-ambiguous-note="${escape(target)}" data-ref-from="${env.positions[start]}" data-ref-to="${env.positions[start + target.length - 1] + 1}">${escape(alias ?? target)} ▾</button>`;
+  }
+  const note = candidates[0];
+  return note ? `<button class="note-wikilink" data-open-note="${escape(note.id)}">${escape(alias ?? note.name)}</button>` : `<span class="note-missing-link">${escape(alias ?? target)}</span>`;
 };
 const defaultImage = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, index, options, rawEnv, self) => {
@@ -185,14 +121,10 @@ markdown.core.ruler.after('text_join', 'note_positions', state => {
         const closing = /^\]\([^\n]*?\)/.exec(state.src.slice(cursor));
         if (closing) cursor += closing[0].length;
       }
-      if (token.type === 'note_embed' || token.type === 'note_link') {
+      if (token.type === 'note_embed' || token.type === 'note_link' || token.type === 'image') {
         const raw = String(token.meta?.raw ?? '');
         const start = state.src.indexOf(raw, cursor);
-        if (start >= 0) cursor = start + raw.length;
-      }
-      if (token.type === 'image') {
-        const end = state.src.indexOf(')', cursor);
-        if (end >= 0) cursor = end + 1;
+        if (start >= 0) { token.meta = { ...token.meta, sourceOffset: start }; cursor = start + raw.length; }
       }
       if (token.type !== 'text' && token.type !== 'code_inline') continue;
       const positions: number[] = [];
@@ -256,4 +188,93 @@ markdown.renderer.rules.code_inline = (tokens, index, _options, rawEnv) => `<cod
 export function renderNoteMarkdown(document: RichTextDocument, assets: ProjectDocument['assets'], notes: Pick<Note, 'id' | 'name'>[] = [], mediaUrl = (path: string) => path): string {
   const source = noteMarkdownSource(document);
   return markdown.render(source.text, { ...source, assets, notes, mediaUrl } satisfies RenderContext);
+}
+
+function parsedReferences(source: MarkdownSource) {
+  return markdown.parse(source.text, source).flatMap(block => block.children ?? []).filter(token => typeof token.meta?.sourceOffset === 'number');
+}
+
+/** 只打包真实引用的项目图片；手写 Markdown、Wiki 附件及结构化图片都使用包内路径。 */
+export function portableNoteMarkdown(note: Note, assets: ProjectDocument['assets']) {
+  const source = noteMarkdownSource(note.document, assets);
+  const paths = new Set<string>();
+  let body = source.text;
+  for (const token of parsedReferences(source).reverse()) {
+    if (token.type !== 'image' && token.type !== 'note_embed') continue;
+    const target = token.type === 'image' ? String(token.attrGet('src') ?? '') : token.content.split('|')[0].trim();
+    const asset = findAsset(target, assets);
+    if (!asset) {
+      if (/^(?:https?:|data:)/i.test(target) && token.type === 'image') continue;
+      throw Error('笔记引用的项目图片不存在：' + target);
+    }
+    if (asset.kind !== 'image') throw Error('引用的素材不是图片：' + asset.name);
+    paths.add(asset.path);
+    const start = Number(token.meta!.sourceOffset);
+    const label = (token.type === 'image' ? token.content : asset.name).replace(/[\\\[\]]/g, '\\$&');
+    body = body.slice(0, start) + '![' + label + '](' + assetDestination(asset.path) + ')' + body.slice(start + String(token.meta!.raw).length);
+  }
+  return { markdown: '# ' + note.name + '\n\n' + body.trimEnd(), assetPaths: [...paths] };
+}
+
+type WikiReference = { target: string; from: number; to: number };
+const linkCache = new WeakMap<RichTextDocument, WikiReference[]>();
+function wikiReferences(document: RichTextDocument) {
+  const cached = linkCache.get(document);
+  if (cached) return cached;
+  const source = noteMarkdownSource(document);
+  const references: WikiReference[] = [];
+  if (source.text.includes('[[')) for (const token of parsedReferences(source)) {
+    if (token.type !== 'note_link') continue;
+    const target = token.content.split('|')[0], start = Number(token.meta!.sourceOffset) + 2;
+    const from = source.positions[start], end = source.positions[start + target.length - 1];
+    if (from >= 0 && end >= from && !source.marks.get(from)?.some(mark => mark.type === 'code')) references.push({ target, from, to: end + 1 });
+  }
+  linkCache.set(document, references);
+  return references;
+}
+
+export function noteBacklinks(notes: Note[], id: string) {
+  return notes.filter(note => note.id !== id && wikiReferences(note.document).some(({ target }) => {
+    const matches = matchingNotes(target, notes);
+    return matches.length === 1 && matches[0].id === id;
+  }));
+}
+
+// 改名发生前，绑定原来能唯一确定的标题。只替换链接目标，别名、正文标记和代码保留。
+export function bindNoteTitles(notes: Note[], affectedNames: string[]): Map<string, RichTextDocument> {
+  const documents = new Map<string, RichTextDocument>();
+  const affected = new Set(affectedNames.filter(Boolean));
+  for (const note of notes) {
+    const edits = wikiReferences(note.document).flatMap(reference => {
+      if (!affected.has(reference.target.replace(/\.md$/, ''))) return [];
+      const matches = matchingNotes(reference.target, notes);
+      return matches.length === 1 ? [{ ...reference, value: matches[0].id }] : [];
+    });
+    if (!edits.length) continue;
+    documents.set(note.id, rewriteReferenceText(note.document, edits));
+  }
+  return documents;
+}
+
+export function rewriteReferenceText(document: RichTextDocument, edits: { from: number; to: number; value: string }[]): RichTextDocument {
+  const descending = [...edits].sort((a, b) => b.from - a.from);
+  let position = 0;
+  const rewrite = (node: RichTextNode): RichTextNode[] => {
+    if (node.type === 'text') {
+      const text = node.text ?? '', start = position; position += text.length;
+      let value = text;
+      for (const edit of descending) {
+        if (edit.from >= position || edit.to <= start) continue;
+        const left = Math.max(0, edit.from - start), right = Math.min(text.length, edit.to - start);
+        value = value.slice(0, left) + (edit.from >= start ? edit.value : '') + value.slice(right);
+      }
+      return value ? [{ ...node, text: value }] : [];
+    }
+    if (['hardBreak', 'horizontalRule', 'projectImage'].includes(node.type)) { position++; return [node]; }
+    position++;
+    const children = node.content?.flatMap(rewrite);
+    position++;
+    return [{ ...node, ...(children ? { content: children } : {}) }];
+  };
+  return { type: 'doc', content: document.content.flatMap(rewrite) };
 }

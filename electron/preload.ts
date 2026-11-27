@@ -3,10 +3,10 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 // 渲染器仅可调用列出的项目与素材操作，不能传入任意文件操作指令。
 contextBridge.exposeInMainWorld('workbench', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
-  setImageCompression: (mode: string) => ipcRenderer.invoke('settings:image-compression', mode),
   clipboardCommand: (command: string) => ipcRenderer.invoke('editing:clipboard', command),
   readClipboardText: () => ipcRenderer.invoke('editing:clipboard-text'),
   copyGraphic: (input: { png: string; svg?: string }) => ipcRenderer.invoke('editing:copy-graphic', input),
+  exportDiagram: (input: { format: 'png' | 'svg' | 'drawio'; name: string; data: string }) => ipcRenderer.invoke('canvas:export', input),
   openLink: (href: string) => ipcRenderer.invoke('editing:open-link', href),
   chooseProjectsRoot: () => ipcRenderer.invoke('settings:choose-projects-root'),
   listProjects: () => ipcRenderer.invoke('projects:list'),
@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('workbench', {
   revealProject: (folder: string) => ipcRenderer.invoke('projects:reveal', folder),
   deleteProject: (folder: string) => ipcRenderer.invoke('projects:delete', folder),
   renameProject: (folder: string, name: string) => ipcRenderer.invoke('projects:rename', folder, name),
-  exportNote: (input: { name: string; markdown: string }) => ipcRenderer.invoke('notes:export', input),
+  exportNote: (input: { name: string; markdown: string; format: 'md' | 'zip'; assetPaths: string[] }) => ipcRenderer.invoke('notes:export', input),
   saveProject: (document: unknown) => ipcRenderer.invoke('projects:save', document),
   leaveProject: () => ipcRenderer.invoke('projects:leave'),
   importAssets: () => ipcRenderer.invoke('assets:import'),

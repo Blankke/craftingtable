@@ -4,7 +4,7 @@ import { canvasTextFromPlainText, emptyCanvasText } from './canvasText';
 import { legacyNoteSchema, migrateLegacyNote, noteAnnotationIds, noteAssetIds, noteSchema } from './note';
 
 // 所有时间均为源素材的整数微秒，路径均相对项目目录。
-export const PROJECT_SCHEMA_VERSION = 5;
+export const PROJECT_SCHEMA_VERSION = 6;
 export const pointSchema = z.object({ x: z.number().finite(), y: z.number().finite() });
 export const assetSchema = z.object({
   id: z.string().uuid(), name: z.string(), path: z.string(),
@@ -61,7 +61,7 @@ export const documentSchema = z.object({
   assets: z.array(assetSchema), objects: z.array(objectSchema),
   groups: z.array(z.object({ id: z.string().uuid(), parentId: z.string().uuid().nullable() })),
   markers: z.array(z.object({ id: z.string().uuid(), mediaId: z.string().uuid(), timeUs: z.number().int().nonnegative(), note: z.string() })),
-  connections: z.array(z.object({ id: z.string().uuid(), from: anchorSchema, to: anchorSchema, routing: z.enum(['straight', 'elbow', 'curve']), style: connectionStyleSchema.optional() })),
+  connections: z.array(z.object({ id: z.string().uuid(), from: anchorSchema, to: anchorSchema, routing: z.enum(['straight', 'elbow', 'curve']), waypoints: z.array(pointSchema).max(32).optional(), style: connectionStyleSchema.optional() })),
   notes: z.array(noteSchema)
 });
 export type ProjectDocument = z.infer<typeof documentSchema>;
@@ -90,10 +90,9 @@ export function readProjectDocument(raw: unknown): { document: ProjectDocument; 
     validateRelations(document);
     return { document, migrated: false };
   }
-  if (version === 4) {
-    // 旧运行时会丢弃新增几何与书写方向字段，升级格式以让进程版本核对阻止这种静默丢失。
-    const previous = documentSchema.extend({ schemaVersion: z.literal(4) }).parse(raw);
-    const document = documentSchema.parse({ ...previous, schemaVersion: PROJECT_SCHEMA_VERSION });
+  if (version === 4 || version === 5) {
+    // 既有结构化正文直接进入当前校验，旧运行时通过格式核对避免丢弃新增字段。
+    const document = documentSchema.parse({ ...(raw as Record<string, unknown>), schemaVersion: PROJECT_SCHEMA_VERSION });
     validateRelations(document); return { document, migrated: true };
   }
   if (![1, 2, 3].includes(version)) throw Error(`不支持的项目格式版本：${version}`);
@@ -119,10 +118,20 @@ export function mediaWidth(object: Extract<CanvasObject, { kind: 'media' }>): nu
   return (object.outUs - object.inUs) / 1_000_000 * object.pixelsPerSecond;
 }
 
-export function resolveAnchor(document: ProjectDocument, anchor: Anchor, towards?: { x: number; y: number }): { x: number; y: number } | null {
+// 使用示例：同一幅画布的批量端点运算共用 buildAnchorIndex(document.objects, document.markers)。
+export function buildAnchorIndex(objects: ProjectDocument['objects'], markers: ProjectDocument['markers']) {
+  const owners = new Map<string, CanvasObject>();
+  for (const object of objects) for (const id of objectMemberIds(object)) owners.set(id, object);
+  const marks = new Map<string, ProjectDocument['markers'][number]>();
+  for (const marker of markers) if (!marks.has(marker.id)) marks.set(marker.id, marker);
+  return { owners, marks, objects };
+}
+export type AnchorSource = ProjectDocument | ReturnType<typeof buildAnchorIndex>;
+
+export function resolveAnchor(document: AnchorSource, anchor: Anchor, towards?: { x: number; y: number }): { x: number; y: number } | null {
   if (anchor.kind === 'free') return anchor.point;
   if (anchor.kind === 'object') {
-    const object = document.objects.find(item => objectMemberIds(item).includes(anchor.objectId));
+    const object = 'owners' in document ? document.owners.get(anchor.objectId) : document.objects.find(item => objectMemberIds(item).includes(anchor.objectId));
     if (!object) return null;
     const halfWidth = (object.kind === 'media' ? mediaWidth(object) : object.width) / 2, halfHeight = object.height / 2;
     const center = { x: object.x + halfWidth, y: object.y + halfHeight };
@@ -139,8 +148,8 @@ export function resolveAnchor(document: ProjectDocument, anchor: Anchor, towards
     const offset = Math.min(1, factor + (object.style?.perimeter ?? 0) / distance);
     return { x: center.x + dx * offset, y: center.y + dy * offset };
   }
-  const marker = document.markers.find(item => item.id === anchor.markerId);
-  const media = document.objects.find(item => item.id === marker?.mediaId);
+  const marker = 'marks' in document ? document.marks.get(anchor.markerId) : document.markers.find(item => item.id === anchor.markerId);
+  const media = marker && ('owners' in document ? document.owners.get(marker.mediaId) : document.objects.find(item => item.id === marker.mediaId));
   if (!marker || media?.kind !== 'media' || marker.timeUs < media.inUs || marker.timeUs > media.outUs) return null;
   return { x: media.x + (marker.timeUs - media.inUs) / 1_000_000 * media.pixelsPerSecond, y: media.y + media.height / 2 };
 }

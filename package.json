@@ -28,7 +28,7 @@
     "start": "electron .",
     "smoke": "npm run build && npm run prepare:media && node scripts/test/smoke-desktop.mjs",
     "prepare:media": "node scripts/build/prepare-media.mjs",
-    "test:unit": "tsc --noEmit && vitest run src electron/projectSettings.test.ts electron/devDirectories.test.ts electron/assetFiles.test.ts electron/imageStorage.test.ts",
+    "test:unit": "tsc --noEmit && vitest run src electron",
     "verify": "npm run test:unit && npm run test:tooling && npm run test:e2e",
     "test:e2e": "npm run prepare:media && npm run build && playwright test",
     "build": "node scripts/build/generate-hello-path.mjs && tsc --noEmit && vite build && node scripts/build/build-electron.mjs",
@@ -37,7 +37,8 @@
     "dist:linux:docker": "node scripts/build/build-linux-container.mjs",
     "release:checksums": "node scripts/build/release-checksums.mjs",
     "visual:release": "node scripts/visual/preview-release.mjs",
-    "profile:performance": "npm run build && node scripts/test/profile-performance.mjs"
+    "profile:performance": "npm run build && node scripts/test/profile-performance.mjs",
+    "profile:graph": "vitest bench --run src/core/graph.bench.ts"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.0.0",
@@ -63,6 +64,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-konva": "^18.2.10",
+    "yazl": "3.3.1",
     "zod": "^4.6.7",
     "zustand": "^5.0.3"
   },
@@ -72,6 +74,7 @@
     "@types/node": "^22.13.4",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/yazl": "^3.3.0",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",
@@ -105,6 +108,10 @@
       }
     ],
     "win": {
+      "electronLanguages": [
+        "zh-CN",
+        "en-US"
+      ],
       "target": [
         "nsis",
         "portable"

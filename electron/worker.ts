@@ -1,5 +1,5 @@
+import { createNumberedImage } from './assetFiles';
 import { finishImageOptimization, imageDimensions, imagePreview, storeImage } from './imageStorage';
-import { imageCompressionSchema, DEFAULT_IMAGE_COMPRESSION } from '../src/core/imageCompression';
 // 后台只处理项目文件和素材；编辑器事实仍由渲染进程持有。
 import { mkdir, readFile, readdir, rename, copyFile, stat, open, rm, realpath, writeFile } from 'node:fs/promises';
 import { mediaToolPath } from './mediaTools';
@@ -11,28 +11,37 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { documentSchema, objectAssetIds, readProjectDocument } from '../src/core/document';
-import { buildProjectPreview, type ProjectPreview } from '../src/core/projectPreview';
+import { documentSchema, readProjectDocument } from '../src/core/document';
+import { collectRemovedPhotos, recordRemovedPhotos } from './deletedPhotos';
+import { listHomeProjects } from './homeProjects';
 import { StreamingPeaks, type WaveformPeaks, encodeWaveform, WAVEFORM_SAMPLES_PER_SECOND, WAVEFORM_VERSION } from '../src/core/waveform';
 
 const requestSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('list'), root: z.string() }),
   z.object({ method: z.literal('create'), root: z.string(), name: z.string().min(1) }),
-  z.object({ method: z.literal('open'), folder: z.string() }),
+  z.object({ method: z.literal('open'), folder: z.string(), protectedPhotos: z.object({ projectId: z.string(), paths: z.array(z.string()) }).nullable().optional() }),
   z.object({ method: z.literal('imagePreview'), folder: z.string(), source: z.string(), edge: z.number().int() }),
   z.object({ method: z.literal('imageDimensions'), folder: z.string(), source: z.string() }),
   z.object({ method: z.literal('rename'), folder: z.string(), name: z.string().trim().min(1).max(100) }),
   z.object({ method: z.literal('save'), folder: z.string(), document: documentSchema }),
-  z.object({ method: z.literal('import'), folder: z.string(), source: z.string(), imageCompression: imageCompressionSchema.default(DEFAULT_IMAGE_COMPRESSION) }),
-  z.object({ method: z.literal('importImage'), folder: z.string(), name: z.string().max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.length > 0 && bytes.length <= 50 * 1024 * 1024), imageCompression: imageCompressionSchema.default(DEFAULT_IMAGE_COMPRESSION) }),
+  z.object({ method: z.literal('import'), folder: z.string(), source: z.string() }),
+  z.object({ method: z.literal('importImage'), folder: z.string(), name: z.string().max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.length > 0 && bytes.length <= 50 * 1024 * 1024) }),
   z.object({ method: z.literal('removeAsset'), folder: z.string(), assetPath: z.string().min(1) }),
-  z.object({ method: z.literal('relink'), folder: z.string(), source: z.string(), expectedKind: z.enum(['video', 'audio', 'image', 'text']), imageCompression: imageCompressionSchema.default(DEFAULT_IMAGE_COMPRESSION) }),
+  z.object({ method: z.literal('relink'), folder: z.string(), source: z.string(), expectedKind: z.enum(['video', 'audio', 'image', 'text']) }),
   z.object({ method: z.literal('createText'), folder: z.string(), name: z.string().trim().min(1).max(100), content: z.string().max(2_000_000) }),
   z.object({ method: z.literal('analyze'), folder: z.string(), assetId: z.string().uuid(), assetPath: z.string(), kind: z.enum(['audio', 'video']), inUs: z.number().int().nonnegative(), outUs: z.number().int().positive(), pixelsPerSecond: z.number().positive(), taskId: z.string().uuid().optional() }),
   z.object({ method: z.literal('cancel'), taskId: z.string().uuid() })
 ]);
 const latestRevision = new Map<string, number>();
 const saveQueues = new Map<string, Promise<unknown>>();
+// 记录已完成导入但可能还没进入第一次自动保存的照片。
+const importedPhotos = new Map<string, Set<string>>();
+function importedPhoto(folder: string, name: string) {
+  const file = `assets/${name}`;
+  const pending = importedPhotos.get(folder) ?? new Set<string>();
+  pending.add(file); importedPhotos.set(folder, pending);
+  return { id: crypto.randomUUID(), name, path: file, kind: 'image', status: 'ready' };
+}
 const execFileAsync = promisify(execFile);
 const taskControllers = new Map<string, AbortController>();
 let activeAnalyses = 0;
@@ -187,52 +196,13 @@ async function durableWrite(file: string, content: string): Promise<void> {
   } finally { await rm(temporary, { force: true }); }
 }
 
-async function homeMediaThumbnail(folder: string, asset: z.infer<typeof documentSchema>['assets'][number], revision: number): Promise<string | null> {
-  if (asset.kind !== 'image' && asset.kind !== 'video') return null;
-  const assetsRoot = path.resolve(folder, 'assets');
-  const candidate = path.resolve(folder, asset.path);
-  if (!insideDirectory(assetsRoot, candidate)) return null;
-  const realRoot = await realpath(assetsRoot).catch(() => null);
-  const realFile = await realpath(candidate).catch(() => null);
-  if (!realRoot || !realFile || !insideDirectory(realRoot, realFile)) return null;
-  const cache = path.join(folder, 'cache');
-  const target = path.join(cache, `home-${asset.id}-${revision}.jpg`);
-  try {
-    await mkdir(cache, { recursive: true });
-    if (!existsSync(target)) {
-      // 缩略图只依赖素材和修订号；首页反复列出项目时直接读取缓存。
-      const temporary = `${target}.${crypto.randomUUID()}.tmp.jpg`;
-      try {
-        const args = ['-v', 'error', ...(asset.kind === 'video' ? ['-ss', '0.5'] : []), '-i', realFile, '-frames:v', '1', '-vf', 'scale=320:200:force_original_aspect_ratio=decrease,pad=320:200:(ow-iw)/2:(oh-ih)/2', '-q:v', '8', '-y', temporary];
-        await execFileAsync(mediaToolPath('ffmpeg'), args, { timeout: 20_000, maxBuffer: 256_000, windowsHide: true });
-        await rename(temporary, target);
-      } finally { await rm(temporary, { force: true }); }
-    }
-    const data = await readFile(target);
-    return data.length <= 150_000 ? `data:image/jpeg;base64,${data.toString('base64')}` : null;
-  } catch { return null; }
-}
-
-async function homePreview(folder: string, document: z.infer<typeof documentSchema>): Promise<ProjectPreview> {
-  const file = path.join(folder, 'cache', 'home-preview.json');
-  try {
-    const cached = JSON.parse(await readFile(file, 'utf8')) as { revision: number; preview: ProjectPreview };
-    if (cached.revision === document.revision && cached.preview) return cached.preview;
-  } catch { /* 首次列出或缓存损坏时重新计算 */ }
-  const images = new Map<string, string>();
-  const used = new Set(document.objects.flatMap(objectAssetIds));
-  const candidates = [...document.assets.filter(asset => used.has(asset.id)), ...document.assets.filter(asset => !used.has(asset.id))]
-    .filter(asset => asset.kind === 'image' || asset.kind === 'video').slice(0, 8);
-  await Promise.all(candidates.map(async asset => {
-    const image = await homeMediaThumbnail(folder, asset, document.revision);
-    if (image) images.set(asset.id, image);
-  }));
-  const preview = buildProjectPreview(document, images);
-  try {
-    await mkdir(path.dirname(file), { recursive: true });
-    await durableWrite(file, JSON.stringify({ revision: document.revision, preview }));
-  } catch { /* 缓存不可写不影响项目列表 */ }
-  return preview;
+async function homeMediaThumbnail(source: string, kind: 'image' | 'video'): Promise<string | null> {
+  // 首页与媒体分析共享 FFmpeg 并发额度；小图从标准输出读取，不按项目修订重复落盘。
+  return limited(async () => {
+    const args = ['-v', 'error', ...(kind === 'video' ? ['-ss', '0.5'] : []), '-i', source, '-frames:v', '1', '-vf', 'scale=320:200:force_original_aspect_ratio=decrease,pad=320:200:(ow-iw)/2:(oh-ih)/2', '-q:v', '8', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1'];
+    const { stdout } = await execFileAsync(mediaToolPath('ffmpeg'), args, { encoding: 'buffer', timeout: 20_000, maxBuffer: 256_000, windowsHide: true });
+    return stdout.length && stdout.length <= 150_000 ? 'data:image/jpeg;base64,' + stdout.toString('base64') : null;
+  }, new AbortController().signal);
 }
 
 async function handle(raw: unknown): Promise<unknown> {
@@ -248,21 +218,7 @@ async function handle(raw: unknown): Promise<unknown> {
     }
     return imagePreview(project, source, request.edge);
   }
-  if (request.method === 'list') {
-    await mkdir(request.root, { recursive: true });
-    const entries = await readdir(request.root, { withFileTypes: true });
-    // 首页只读摘要；读取时不迁移项目，也不改变当前活动项目或修订号。
-    return Promise.all(entries.filter(item => item.isDirectory()).map(async item => {
-      const folder = path.join(request.root, item.name);
-      for (const [file, status] of [['project.json', 'ready'], [path.join('recovery', 'latest.json'), 'recovery']] as const) {
-        try {
-          const { document } = readProjectDocument(JSON.parse(await readFile(path.join(folder, file), 'utf8')));
-          return { name: document.name, folder, revision: document.revision, status, summary: { objects: document.objects.length, assets: document.assets.length, notes: document.notes.length }, preview: await homePreview(folder, document) };
-        } catch { /* 尝试有效快照；两者都失效时显示文件夹名 */ }
-      }
-      return { name: item.name, folder, status: 'invalid', summary: { objects: 0, assets: 0, notes: 0 }, preview: {} };
-    }));
-  }
+  if (request.method === 'list') return listHomeProjects(request.root, durableWrite, homeMediaThumbnail);
   if (request.method === 'create') {
     const folder = path.join(request.root, `${request.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')}-${crypto.randomUUID().slice(0, 8)}`);
     await Promise.all(['assets', 'cache', 'recovery'].map(name => mkdir(path.join(folder, name), { recursive: true })));
@@ -294,6 +250,10 @@ async function handle(raw: unknown): Promise<unknown> {
       await durableWrite(path.join(request.folder, 'project.json'), JSON.stringify(document));
     }
     latestRevision.set(request.folder, recovered ? document.revision : Math.max(latestRevision.get(request.folder) ?? -1, document.revision));
+    if (!recovered && request.protectedPhotos !== undefined) {
+      // 回收失败不能阻止打开项目；记录仍在，下次会话可以重试。
+      await collectRemovedPhotos(request.folder, document, request.protectedPhotos).catch(error => console.warn('照片回收延后', error));
+    }
     const assetDirectory = path.join(request.folder, 'assets');
     const entries = await readdir(assetDirectory, { withFileTypes: true }).catch(() => []);
     const projectRoot = await realpath(request.folder);
@@ -322,13 +282,29 @@ async function handle(raw: unknown): Promise<unknown> {
     const revision = latestRevision.get(request.folder) ?? -1;
     if (request.document.revision < revision) throw Error('旧版文档不能覆盖新版');
     await mkdir(path.join(request.folder, 'recovery'), { recursive: true });
+    const pending = [...(importedPhotos.get(request.folder) ?? [])];
+    let previousPhotos: string[] = [];
     try {
       // 仅把可解析的主文件留作恢复快照，避免损坏文件覆盖最近有效版本。
-      readProjectDocument(JSON.parse(await readFile(file, 'utf8')));
+      const previous = readProjectDocument(JSON.parse(await readFile(file, 'utf8'))).document;
+      previousPhotos = previous.assets.filter(asset => asset.kind === 'image').map(asset => asset.path);
       await copyFile(file, path.join(request.folder, 'recovery', 'latest.json'));
     } catch { /* 新项目或损坏的主文件没有可用快照 */ }
     await durableWrite(file, JSON.stringify(request.document));
     latestRevision.set(request.folder, request.document.revision);
+    const live = new Set(request.document.assets.map(asset => asset.path));
+    const removed = [...previousPhotos, ...pending].filter(file => !live.has(file));
+    try {
+      await recordRemovedPhotos(request.folder, removed);
+      const imports = importedPhotos.get(request.folder);
+      for (const file of pending) imports?.delete(file);
+      if (!imports?.size) importedPhotos.delete(request.folder);
+    } catch (error) {
+      const retry = importedPhotos.get(request.folder) ?? new Set<string>();
+      for (const file of removed) retry.add(file);
+      importedPhotos.set(request.folder, retry);
+      console.warn('照片回收登记延后', error);
+    }
     return { revision: request.document.revision };
   }
   if (request.method === 'analyze') {
@@ -363,7 +339,7 @@ async function handle(raw: unknown): Promise<unknown> {
     return { id: crypto.randomUUID(), name: request.name.endsWith('.txt') ? request.name : `${request.name}.txt`, path: relative, kind: 'text', content: request.content, status: 'ready' };
   }
   if (request.method === 'importImage') {
-    const bytes = Buffer.from(request.bytes);
+    const bytes = Buffer.from(request.bytes.buffer, request.bytes.byteOffset, request.bytes.byteLength);
     // 使用文件签名确定扩展名，不信任剪贴板提供的名称和 MIME。
     const signature = bytes.subarray(0, 12).toString('hex');
     const extension = signature.startsWith('89504e470d0a1a0a') ? '.png'
@@ -372,13 +348,16 @@ async function handle(raw: unknown): Promise<unknown> {
       : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? '.webp'
       : bytes.toString('ascii', 4, 8) === 'ftyp' && ['avif', 'avis'].includes(bytes.toString('ascii', 8, 12)) ? '.avif' : null;
     if (!extension) throw Error('不支持的剪贴板图片格式');
-    const directory = path.join(request.folder, 'assets'), temporary = path.join(directory, `.paste-${crypto.randomUUID()}${extension}`);
-    await mkdir(directory, { recursive: true });
-    try {
-      await writeFile(temporary, bytes, { flag: 'wx' });
-      const name = await storeImage(temporary, directory, request.name, request.imageCompression);
-      return { id: crypto.randomUUID(), name, path: `assets/${name}`, kind: 'image', status: 'ready' };
-    } finally { await rm(temporary, { force: true }); }
+    const directory = path.join(request.folder, 'assets');
+    // 签名决定扩展名，剪贴板字节直接独占写入最终文件。
+    const name = await createNumberedImage(directory, request.name, extension, async file => {
+      const output = await open(file, 'wx');
+      try { await output.writeFile(bytes); } catch (error) {
+        await output.close(); await rm(file, { force: true }); throw error;
+      }
+      await output.close();
+    });
+    return importedPhoto(request.folder, name);
   }
   const source = request.source;
   const originalName = path.basename(source);
@@ -388,8 +367,8 @@ async function handle(raw: unknown): Promise<unknown> {
   if (request.method === 'relink' && kind !== request.expectedKind) throw Error('重新关联文件的类型不匹配');
   if (!(await stat(source)).isFile()) throw Error('请拖入文件，不支持文件夹');
   if (kind === 'image') {
-    const name = await storeImage(source, path.join(request.folder, 'assets'), originalName, request.imageCompression);
-    return { id: crypto.randomUUID(), name, path: `assets/${name}`, kind, status: 'ready' };
+    const name = await storeImage(source, path.join(request.folder, 'assets'), originalName);
+    return importedPhoto(request.folder, name);
   }
   const fileName = `${crypto.randomUUID()}${extension}`;
   const destination = path.join(request.folder, 'assets', fileName);

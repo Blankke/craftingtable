@@ -33,10 +33,9 @@ try {
     // 使用仓库真实图片验证渲染；协议响应与导入元数据仍为夹具，桌面磁盘导入由 Electron 用例验收。
     await page.route('project-media://asset/assets/**', route => route.fulfill({ path: 'tests/fixtures/sample.png', contentType: 'image/png' }));
     await page.addInitScript(() => {
-      let saved, imageCompression = 'lossy';
+      let saved;
       window.workbench = {
-        getSettings: async () => ({ projectsRoot: '/preview/projects', imageCompression, documentSchemaVersion: 5 }),
-        setImageCompression: async mode => ({ imageCompression: imageCompression = mode }),
+        getSettings: async () => ({ projectsRoot: '/preview/projects', documentSchemaVersion: 6 }),
         listProjects: async () => [],
         createProject: async () => '/preview/projects/workspace',
         saveProject: async document => { saved = structuredClone(document); window.__previewSnapshot = saved; return { revision: document.revision }; },
@@ -63,7 +62,6 @@ try {
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => { errors.push(error.message); console.error(error.stack ?? error.message); });
   page.on('console', message => { if (message.type() === 'error') console.error(message.text().slice(0,1200)); });
-  await page.locator('.plus').click();
   await page.getByRole('button', { name: '新建项目', exact: true }).click();
   await page.getByLabel('项目名称').fill('城市声音 · 影像策划');
   await page.getByRole('button', { name: '创建项目', exact: true }).click();

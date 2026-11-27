@@ -1,12 +1,13 @@
 // 用法：CanvasTextEditor 在画布对象位置编辑；CanvasRichTextInput 同时供侧栏使用。
 // 输入中的正文留在局部状态，完成或失焦一次提交；Esc 与中文组合输入独立处理。
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { Extension, markInputRule } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Slice } from '@tiptap/pm/model';
+import { Selection } from '@tiptap/pm/state';
 import { canvasTextFromMarkdown, emptyCanvasText } from '../../core/canvasText';
 import { richTextDocumentSchema, type RichTextDocument } from '../../core/richText';
 import type { ProjectDocument } from '../../core/document';
@@ -31,7 +32,7 @@ export function CanvasRichTextInput(props: { value: RichTextDocument; label: str
   const latest = useRef(props); latest.current = props;
   const sessionActive = useRef(false);
   const editor = useEditor({
-    extensions, content: props.value, autofocus: props.autoFocus ? 'end' : false, editable: !props.disabled,
+    extensions, content: props.value, autofocus: false, editable: !props.disabled,
     editorProps: {
       attributes: { class: 'canvas-rich-text', role: 'textbox', 'aria-label': props.label, 'aria-multiline': 'true' },
       handleDOMEvents: {
@@ -65,8 +66,15 @@ export function CanvasRichTextInput(props: { value: RichTextDocument; label: str
     onFocus: () => { sessionActive.current = true; },
     onBlur: ({ editor, event }) => { if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-edit-menu],.command-dialog'))) { sessionActive.current = false; latest.current.onCommit(richTextDocumentSchema.parse(editor.getJSON())); } }
   });
+  useLayoutEffect(() => {
+    if (!editor || !props.autoFocus) return;
+    // EditorContent 已把真实编辑视图挂入 DOM。在首帧设置光标，避免延迟 focus('end') 覆盖用户刚建立的选区。
+    const view = editor.view;
+    view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
+    view.focus();
+  }, [editor, props.autoFocus]);
   useEffect(() => {
-    editor?.setEditable(!props.disabled);
+    if (editor && editor.isEditable !== !props.disabled) editor.setEditable(!props.disabled, false);
   }, [editor, props.disabled]);
   useEffect(() => {
     // 从菜单直接点回画布时，正文已经失焦；补齐这条结束编辑的路径。

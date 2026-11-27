@@ -1,23 +1,27 @@
 import { connectionAnchorAt, connectionPoints, connectionIntersectsRect, translatedSelection } from '../../core/connectionGeometry';
 import { applyCanvasTransform, transformGhosts, type CanvasTransformPreview } from '../../core/canvasTransform';
 import { adjustedShape, shapeAdjustmentHandles } from '../../core/shapeGeometry';
-import { BoundedCache } from '../../core/boundedCache';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadPeaks, clearWaveformCache } from '../media/waveformCache';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { CanvasExportContext } from './exportReadiness';
+import { copyCanvasSelection } from '../../core/canvasClipboard';
 import { Stage, Layer, Rect, Text, Line, Group, Image as KonvaImage, Circle, Path, RegularPolygon, Shape } from 'react-konva';
 import type Konva from 'konva';
 import { ObjectAppearance } from './ObjectAppearance';
 import { CanvasTextEditor } from './CanvasTextEditor';
 import { CanvasObjectMenu, type CanvasMenuTarget } from './CanvasObjectMenu';
 import { copyCanvasGraphic } from './canvasExport';
+import { withExportScene } from './canvasExportScene';
 import { StackCountButton } from './StackCountButton';
 import { ImageStackViewer } from './ImageStackViewer';
 import { canvasTextLayout, isTextObject } from './canvasTextLayout';
 import type { RichTextDocument } from '../../core/richText';
 import { resizeFromCorner, styleOf } from '../../core/appearance';
-import { CANVAS_TEXT_WIDTH, emptyCanvasText } from '../../core/canvasText';
+import { CANVAS_TEXT_WIDTH, emptyCanvasText, isCanvasTextEmpty } from '../../core/canvasText';
 import { useInteractionStore } from './interactionStore';
 import { Editor } from '../../core/editor';
-import { DEFAULT_CONNECTION_PORTS, shapeKinds, mediaWidth, resolveAnchor, type Anchor, type CanvasObject, type ConnectionStyle, type ProjectDocument } from '../../core/document';
+import { buildAnchorIndex, DEFAULT_CONNECTION_PORTS, shapeKinds, mediaWidth, resolveAnchor, type Anchor, type CanvasObject, type ConnectionStyle, type ProjectDocument } from '../../core/document';
 import { noteText, type Note } from '../../core/note';
 import { usePlaybackStore } from '../media/playbackStore';
 import { trackTicks } from '../../core/ticks';
@@ -28,15 +32,15 @@ import { useLanguage } from '../shared/language';
 import { useTheme } from '../theme/themeStore';
 import { colorToHex, colorToRgba } from '../../core/theme';
 import { canvasDisplayObject, canvasInk } from '../../core/canvasColors';
-import { decodeWaveform, resampleColumns, type WaveformPeaks } from '../../core/waveform';
+import { resampleColumns, type WaveformPeaks } from '../../core/waveform';
 import type { MediaAnalysis } from '../../core/mediaAnalysis';
 
 export type Tool = 'select' | 'text' | typeof import('../../core/document').shapeKinds[number] | 'arrow' | 'brush';
 type Point = { x: number; y: number };
 type Gesture =
-  | { kind: 'pan'; start: Point; camera: Point }
+  | { kind: 'pan'; start: Point; camera: Point; latest: Point; cullCenter: Point; frame: number | null }
   | { kind: 'marquee'; start: Point }
-  | { kind: 'text'; start: Point }
+  | { kind: 'text'; start: Point; existing?: string }
   | { kind: 'shape'; shape: typeof shapeKinds[number]; start: Point }
   | { kind: 'brush'; points: Point[] }
   | { kind: 'scrub'; mediaId: string; lastPreviewAt: number; node: Konva.Node | null }
@@ -46,11 +50,13 @@ type Gesture =
   | { kind: 'resize'; start: Point; object: CanvasObject; corner: 'nw' | 'ne' | 'sw' | 'se' }
   | { kind: 'shape-adjust'; object: CanvasObject; handle: string }
   | { kind: 'endpoint'; id: string; side: 'from' | 'to'; start: Point }
+  | { kind: 'waypoint'; id: string; index: number }
   | { kind: 'crop'; start: Point; object: Extract<CanvasObject, { kind: 'image' }>; crop: { x: number; y: number; width: number; height: number }; corner?: 'nw' | 'ne' | 'sw' | 'se' }
   | { kind: 'arrow'; start: Point; sourceId: string | null; markerId: string | null; pointId?: string; anchor?: Anchor };
 
 function ImageContent({ path, width, height, scale = 1, x = 0, y = 0, host = 'asset', crop, normalizedCrop = false, tint }: { path: string; width: number; height: number; scale?: number; x?: number; y?: number; host?: 'asset' | 'cache'; normalizedCrop?: boolean; tint?: string; crop?: { x: number; y: number; width: number; height: number } }) {
-  const edge = host === 'asset' ? imagePreviewEdge(width, height, scale, window.devicePixelRatio, normalizedCrop ? crop : undefined) : undefined;
+  const exporting = useContext(CanvasExportContext);
+  const edge = !exporting && host === 'asset' ? imagePreviewEdge(width, height, scale, window.devicePixelRatio, normalizedCrop ? crop : undefined) : undefined;
   const image = useCanvasImage(mediaSource(path, host, edge));
   const rendered = useMemo(() => {
     if (!image || !tint) return image;
@@ -69,42 +75,25 @@ function ImageContent({ path, width, height, scale = 1, x = 0, y = 0, host = 'as
   return rendered ? <KonvaImage image={rendered} originalMediaSource={host === 'asset' ? mediaSource(path) : undefined} x={x} y={y} width={width} height={height} crop={crop && normalizedCrop ? { x: crop.x * image!.width, y: crop.y * image!.height, width: crop.width * image!.width, height: crop.height * image!.height } : crop} /> : <Rect x={x} y={y} width={width} height={height} fill="#f1f5f9" />;
 }
 
-// 峰值文件按路径缓存一次解码结果；裁剪、缩放与改色只在内存重采样，不重复请求或分析音频。
-const waveformCache = new BoundedCache<string, Promise<WaveformPeaks | null>>(128, 16 * 1024 * 1024);
-function loadPeaks(path: string): Promise<WaveformPeaks | null> {
-  let cached = waveformCache.get(path);
-  if (!cached) {
-    cached = fetch(mediaSource(path, 'cache'))
-      .then(response => response.ok ? response.arrayBuffer() : null)
-      .then(buffer => buffer ? decodeWaveform(buffer) : null)
-      .catch(() => null);
-    waveformCache.set(path, cached, 0);
-    const pending = cached;
-    void pending.then(peaks => {
-      // 清空/淘汰后的请求不重新填充缓存；失败不永久缓存，之后可重试。
-      if (waveformCache.get(path) !== pending) return;
-      if (peaks) waveformCache.set(path, pending, peaks.columns.byteLength);
-      else waveformCache.delete(path);
-    });
-  }
-  return cached;
-}
 
 function WaveformView({ path, color, x, y, width, height, inUs, outUs, scale }: {
   path: string; color: string; x: number; y: number; width: number; height: number; inUs: number; outUs: number; scale: number;
 }) {
   // 峰值重采样到屏幕像素列，单条 Shape 绘制 1px 垂直峰值线；改裁剪、缩放与颜色都不拉伸图片。
   const [columns, setColumns] = useState<{ min: number; max: number }[] | null>(null);
+  const exporting = useContext(CanvasExportContext);
   useEffect(() => {
     let cancelled = false;
     setColumns(null);
     const pixelWidth = Math.max(1, Math.floor(width * scale * window.devicePixelRatio));
-    void loadPeaks(path).then(peaks => {
+    const display = (peaks: WaveformPeaks | null) => {
       if (cancelled) return;
       setColumns(peaks ? resampleColumns(peaks, inUs, outUs, pixelWidth) : []);
-    });
+    };
+    if (exporting) exporting.track(loadPeaks(path), display);
+    else void loadPeaks(path).then(display);
     return () => { cancelled = true; };
-  }, [path, inUs, outUs, width, scale]);
+  }, [path, inUs, outUs, width, scale, exporting]);
   if (!columns || !columns.length) return null;
   return <Shape x={x} y={y} width={width} height={height} fill="transparent" stroke="transparent" listening={false} sceneFunc={context => {
     const ctx = context._context;
@@ -283,11 +272,10 @@ function ConnectionHead({ x, y, angleDeg, head, color, strokeWidth, headSize }: 
   return null;
 }
 
-function ConnectionView({ connection, document, accent, selected }: {
-  connection: ProjectDocument['connections'][number]; document: ProjectDocument; accent: string; selected: boolean;
+function ConnectionView({ connection, document, points, accent, selected }: {
+  connection: ProjectDocument['connections'][number]; document: ProjectDocument; points: number[]; accent: string; selected: boolean;
 }) {
   const { tokens } = useTheme();
-  const points = connectionPoints(document, connection);
   if (!points.length) return null;
   const from = { x: points[0], y: points[1] }, to = { x: points.at(-2)!, y: points.at(-1)! };
   const style = connection.style ?? {};
@@ -307,6 +295,7 @@ function ConnectionView({ connection, document, accent, selected }: {
     {style.label && <Text x={(from.x + to.x) / 2 - 60} y={(from.y + to.y) / 2 - 10} width={120} align="center" text={style.label} fontSize={14} fill={color} />}
     </Group>
     {selected && <Group name="editor-decoration" opacity={1}>
+      {connection.routing === 'elbow' && connection.waypoints?.map((p, i) => <Circle key={i} name={'waypoint:' + i + ' editor-decoration'} x={p.x} y={p.y} radius={4 / document.camera.scale} fill={colorToHex(tokens.card)} stroke={selectionColor} strokeWidth={1.5 / document.camera.scale} hitStrokeWidth={12 / document.camera.scale}/>)}
       <Line points={points} stroke={selectionColor} strokeWidth={1.5 / document.camera.scale} dash={[6 / document.camera.scale, 4 / document.camera.scale]} listening={false} {...pathProps}/>
       {([{ side: 'from', point: from }, { side: 'to', point: to }] as const).map(({ side, point }) => <Rect key={side} name={`endpoint-${side} editor-decoration`} x={point.x - 4 / document.camera.scale} y={point.y - 4 / document.camera.scale} width={8 / document.camera.scale} height={8 / document.camera.scale} fill={colorToHex(tokens.card)} stroke={selectionColor} strokeWidth={1.5 / document.camera.scale} hitStrokeWidth={10 / document.camera.scale}
         onMouseEnter={event => { event.target.getStage()!.container().style.cursor = 'crosshair'; }} onMouseLeave={event => { event.target.getStage()!.container().style.cursor = ''; }}/>) }
@@ -342,8 +331,16 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     for (const marker of document.markers) { const markers = map.get(marker.mediaId) ?? []; markers.push(marker); map.set(marker.mediaId, markers); }
     return map;
   }, [document.markers]);
+  // 相机平移、主题变化和选择变化共用同一批世界坐标；视口裁剪与实际绘制不重复解析端点。
+  const anchors = useMemo(() => buildAnchorIndex(document.objects, document.markers), [document.objects, document.markers]);
+  const pathCache = useMemo(() => new WeakMap<ProjectDocument['connections'][number], number[]>(), [anchors]);
+  const paths = useMemo(() => document.connections.map(connection => {
+    const existing = pathCache.get(connection);
+    if (existing) return existing;
+    const path = connectionPoints(anchors, connection); pathCache.set(connection, path); return path;
+  }), [document.connections, pathCache, anchors]);
   // 项目切换时释放全局峰值缓存，避免相同相对路径命中其他项目。
-  useEffect(() => () => waveformCache.clear(), [editor]);
+  useEffect(() => () => clearWaveformCache(), [editor]);
   const playback = usePlaybackStore(state => state.playback);
   const setPlayback = usePlaybackStore(state => state.setPlayback);
   const selectedConnections = useInteractionStore(state => state.selectedConnections);
@@ -354,27 +351,56 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
   const onPlayback = (mediaId: string, timeUs: number, play: boolean) => setPlayback({ mediaId, timeUs, play });
   const gesture = useRef<Gesture | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
+  const firstTextClick = useRef<string | null>(null);
   // 移动与缩放共用一份预览；ref 让松手/取消读取最后一次指针事件，state 负责绘制。
   const transformRef = useRef<CanvasTransformPreview | null>(null);
   const [transform, setTransform] = useState<CanvasTransformPreview | null>(null);
   const setTransformPreview = (preview: CanvasTransformPreview | null) => { transformRef.current = preview; setTransform(preview); };
   const ghosts = useMemo(() => transform ? transformGhosts(transform) : { objects: [], connections: [] }, [transform]);
+  const ghostAnchors = useMemo(() => transform && ghosts.connections.length ? buildAnchorIndex(transform.document.objects, transform.document.markers) : anchors, [transform, ghosts, anchors]);
   const attachmentRef = useRef<Anchor | undefined>(undefined);
   const [connectionFeedback, setConnectionFeedback] = useState<{ point: Point | null; connection?: ProjectDocument['connections'][number] } | null>(null);
   // 新建箭头和端点编辑共用吸附命中、滞回与高亮；预览和松手提交使用同一目标。
   const clearAttachment = () => { attachmentRef.current = undefined; setConnectionFeedback(null); };
   const snapConnection = (connection: ProjectDocument['connections'][number], side: 'from' | 'to', point: Point, creating = false) => {
     // 自动附着到对象边缘时，和 connectionPoints 使用相同的对端中心，保证高亮与线端重合。
-    const toward = resolveAnchor(document, connection[side === 'from' ? 'to' : 'from']) ?? point;
+    const toward = resolveAnchor(anchors, connection[side === 'from' ? 'to' : 'from']) ?? point;
     const anchor = connectionAnchorAt(document, point, attachmentRef.current);
     attachmentRef.current = anchor;
     const preview = { ...connection, [side]: anchor };
-    setConnectionFeedback({ point: anchor.kind === 'object' ? resolveAnchor(document, anchor, toward) : null, connection: creating ? preview : undefined });
+    setConnectionFeedback({ point: anchor.kind === 'object' ? resolveAnchor(anchors, anchor, toward) : null, connection: creating ? preview : undefined });
     return preview;
   };
   // 从媒体标记拖出文本批注时的虚影：随指针显示 220×72 文本框，悬停文本对象时给出目标命中反馈。
   const [markerGhost, setMarkerGhost] = useState<{ x: number; y: number; targetId: string | null } | null>(null);
+  const [panCullCenter, setPanCullCenter] = useState<Point | null>(null);
+  // 使用屏幕像素作为预挂载余量，窗口越大也不会额外解码数屏不可见字形和图片。
+  const overscan = 256;
+  const panTo = (stage: Konva.Stage, point: Point, follow = true) => {
+    if (stage.x() === point.x && stage.y() === point.y) return;
+    const active = gesture.current;
+    if (follow && active?.kind === 'pan') {
+      const distance = Math.max(Math.abs(point.x - active.cullCenter.x), Math.abs(point.y - active.cullCenter.y));
+      if (distance >= overscan * .75) {
+        active.cullCenter = point;
+        // 普通长拖提前挂入下一段。单个鼠标事件跨越全部缓冲区时，在移动之前补齐新视口。
+        if (distance >= overscan) flushSync(() => setPanCullCenter(point));
+        else setPanCullCenter(point);
+      }
+    }
+    stage.position(point);
+    const canvas = stage.container().closest<HTMLElement>('.canvas');
+    if (canvas) canvas.style.backgroundPosition = `${point.x}px ${point.y}px`;
+  };
+  const endPan = (stage: Konva.Stage, active: Extract<Gesture, { kind: 'pan' }>, point: Point) => {
+    if (active.frame !== null) cancelAnimationFrame(active.frame);
+    panTo(stage, point, false); stage.listening(true); setPanCullCenter(null);
+    // 即使紧接着点击对象，也用最后一帧的位置命中。
+    for (const layer of stage.getLayers()) if (layer.isListening()) layer.drawHit();
+  };
   const cancel = () => {
+    const active = gesture.current;
+    if (active?.kind === 'pan' && stageRef.current) endPan(stageRef.current, active, editor.document.camera);
     gesture.current = null; setConnecting(false); setTransformPreview(null); clearAttachment(); setMarkerGhost(null); editor.cancelPreview();
     previewLine.current?.hide(); previewRect.current?.hide();
     stageRef.current?.position(editor.document.camera);
@@ -392,6 +418,9 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
   const previewRect = useRef<Konva.Rect | null>(null);
   const space = useRef(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
+  const editObjectText = (id: string) => {
+    onSelect([id]); onOpenInspector(); setEditing({ id });
+  };
   const [contextMenu, setContextMenu] = useState<CanvasMenuTarget | null>(null);
   const [viewingStack, setViewingStack] = useState<string | null>(null);
   useEffect(() => {
@@ -407,9 +436,8 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
   }, [editor, selected, selectedConnections, tool]);
   const commitText = (text: RichTextDocument, size: { width: number; height: number }) => {
     if (!editing) return;
-    editor.execute(draft => {
-      const target = draft.objects.find(item => item.id === editing.id);
-      if (target && isTextObject(target)) { target.text = text; if (target.kind === 'text') { target.width = size.width; target.height = size.height; } }
+    editor.editObjects([editing.id], target => {
+      if (isTextObject(target)) { target.text = text; if (target.kind === 'text') { target.width = size.width; target.height = size.height; } }
     });
     setEditing(null);
   };
@@ -419,26 +447,39 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     addEventListener('keydown', down); addEventListener('keyup', up);
     return () => { removeEventListener('keydown', down); removeEventListener('keyup', up); };
   }, []);
-  const finish = (stage: Konva.Stage, target: Konva.Node) => {
+  const finish = (stage: Konva.Stage, target: Konva.Node, pointer: MouseEvent) => {
     const attached = attachmentRef.current; clearAttachment();
     const active = gesture.current; gesture.current = null; setConnecting(false);
     previewLine.current?.hide(); previewRect.current?.hide();
     if (!active) return;
     setMarkerGhost(null);
+    if (active.kind === 'pan') {
+      const point = { x: active.camera.x + pointer.clientX - active.start.x, y: active.camera.y + pointer.clientY - active.start.y };
+      endPan(stage, active, point);
+      editor.updateCamera(camera => { camera.x = point.x; camera.y = point.y; });
+      return;
+    }
     const end = worldPoint(stage);
     if (!end) { cancel(); return; }
     if (active.kind === 'move' || active.kind === 'resize') {
       const preview = transformRef.current; setTransformPreview(null);
       if (preview) {
         suppressSelectionClick.current = true;
-        editor.execute(draft => applyCanvasTransform(draft, preview));
+        applyCanvasTransform(editor, preview);
       }
       return;
     }
     if (active.kind === 'endpoint') {
       if (editor.isPreviewing) {
         const anchor = connectionAnchorAt(editor.document, end, attached);
-        editor.preview(draft => { const connection = draft.connections.find(item => item.id === active.id); if (connection) connection[active.side] = anchor; });
+        editor.editConnections([active.id], connection => { connection[active.side] = anchor; }, 'preview');
+        editor.commitPreview();
+      }
+      return;
+    }
+    if (active.kind === 'waypoint') {
+      if (editor.isPreviewing) {
+        editor.editConnections([active.id], connection => { if (connection.waypoints?.[active.index]) connection.waypoints[active.index] = end; }, 'preview');
         editor.commitPreview();
       }
       return;
@@ -454,19 +495,18 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       if (media?.kind === 'media') onPlayback(media.id, Math.round(Math.max(media.inUs, Math.min(media.outUs, media.inUs + (end.x - media.x) / media.pixelsPerSecond * 1_000_000))), false);
       return;
     }
-    if (active.kind === 'pan') {
-      editor.updateCamera(camera => { camera.x = stage.x(); camera.y = stage.y(); });
-      return;
-    }
     if (active.kind === 'marquee') {
       const left = Math.min(active.start.x, end.x), right = Math.max(active.start.x, end.x);
       const top = Math.min(active.start.y, end.y), bottom = Math.max(active.start.y, end.y);
       if ((right - left) * document.camera.scale < 3 && (bottom - top) * document.camera.scale < 3) return;
-      setSelection(document.objects.filter(item => item.x < right && item.x + (item.kind === 'media' ? mediaWidth(item) : item.width) > left && item.y < bottom && item.y + item.height > top).map(item => item.id), document.connections.filter(connection => connectionIntersectsRect(document, connection, { left, right, top, bottom })).map(connection => connection.id));
+      setSelection(document.objects.filter(item => item.x < right && item.x + (item.kind === 'media' ? mediaWidth(item) : item.width) > left && item.y < bottom && item.y + item.height > top).map(item => item.id), document.connections.filter((connection, i) => connectionIntersectsRect(anchors, connection, { left, right, top, bottom }, paths[i])).map(connection => connection.id));
       return;
     }
     if (active.kind === 'text') {
       const dragged = Math.hypot(end.x - active.start.x, end.y - active.start.y) * document.camera.scale > 6;
+      if (!dragged && active.existing) {
+        finishTool(); editObjectText(active.existing); return;
+      }
       const object: CanvasObject = { id: crypto.randomUUID(), kind: 'text', x: dragged ? Math.min(active.start.x, end.x) : end.x, y: dragged ? Math.min(active.start.y, end.y) : end.y,
         width: dragged ? Math.max(80, Math.abs(end.x - active.start.x)) : CANVAS_TEXT_WIDTH, height: dragged ? Math.max(42, Math.abs(end.y - active.start.y)) : 42,
         groupId: null, text: emptyCanvasText(), fontSize: 18, color: fg, align: 'left' };
@@ -494,24 +534,61 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     finishTool();
   };
   const editingObject = document.objects.find(item => item.id === editing?.id);
-  // 可见区四周预绘一屏，保证短距离平移时对象已在 Konva 图层中。
-  const marginX = viewport.width / document.camera.scale;
-  const marginY = viewport.height / document.camera.scale;
+  const cullCamera = panCullCenter ?? document.camera, scale = document.camera.scale;
   const visible = {
-    left: -document.camera.x / document.camera.scale - marginX,
-    top: -document.camera.y / document.camera.scale - marginY,
-    right: (viewport.width - document.camera.x) / document.camera.scale + marginX,
-    bottom: (viewport.height - document.camera.y) / document.camera.scale + marginY
+    left: (-cullCamera.x - overscan) / scale,
+    top: (-cullCamera.y - overscan) / scale,
+    right: (viewport.width - cullCamera.x + overscan) / scale,
+    bottom: (viewport.height - cullCamera.y + overscan) / scale
   };
-  const visibleObjects = document.objects.filter(object => {
+  const worldBounds = useMemo(() => document.objects.map(object => {
+    // 文本框在创建/编辑时已经适配正文；仅可能溢出的有字图形需要排版边界。
+    const layout = 'fill' in object && !isCanvasTextEmpty(object.text) ? canvasTextLayout(object) : null;
+    const width = object.kind === 'media' ? mediaWidth(object) : object.width;
+    // 引出角允许拖到气泡外一倍宽高。先合并局部范围，再绕对象中心旋转。
+    const tail = object.kind === 'callout' || object.kind === 'speech' ? shapeAdjustmentHandles(object)[0] : undefined;
+    const bounds = {
+      left: object.x + Math.min(0, layout?.x ?? 0, tail?.x ?? 0),
+      right: object.x + Math.max(width, (layout?.x ?? 0) + (layout?.width ?? 0), tail?.x ?? 0),
+      top: object.y + Math.min(0, layout?.y ?? 0, tail?.y ?? 0),
+      bottom: object.y + Math.max(object.height, (layout?.y ?? 0) + (layout?.height ?? 0), tail?.y ?? 0)
+    };
+    if (!object.rotation) return bounds;
+    // 旋转绕对象中心进行；包含文字溢出的矩形亦需绕同一点变换，以免可见边缘漏绘。
+    const angle = object.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+    const cx = object.x + width/2, cy = object.y + object.height/2;
+    const dx = (bounds.left+bounds.right)/2-cx, dy = (bounds.top+bounds.bottom)/2-cy;
+    const x = cx+dx*cos-dy*sin, y = cy+dx*sin+dy*cos;
+    const hw = (bounds.right-bounds.left)/2, hh = (bounds.bottom-bounds.top)/2;
+    const ex = Math.abs(cos)*hw+Math.abs(sin)*hh, ey = Math.abs(sin)*hw+Math.abs(cos)*hh;
+    return {left:x-ex,right:x+ex,top:y-ey,bottom:y+ey};
+  }), [document.objects]);
+  const visibleObjects = useMemo(() => document.objects.filter((object, index) => {
     if (selected.includes(object.id)) return true;
-    const layout = isTextObject(object) ? canvasTextLayout(object) : null;
-    const top = object.y + Math.min(0, layout?.y ?? 0), bottom = object.y + Math.max(object.height, (layout?.y ?? 0) + (layout?.height ?? 0));
-    return object.x + Math.min(0, layout?.x ?? 0) < visible.right && object.x + Math.max(object.kind === 'media' ? mediaWidth(object) : object.width, (layout?.x ?? 0) + (layout?.width ?? 0)) > visible.left && top < visible.bottom && bottom > visible.top;
-  });
+    const bounds = worldBounds[index];
+    return bounds.left < visible.right && bounds.right > visible.left && bounds.top < visible.bottom && bounds.bottom > visible.top;
+  }), [document.objects, worldBounds, selected, visible.left, visible.top, visible.right, visible.bottom]);
   const stack = document.objects.find(object => object.id === viewingStack);
-  useEffect(() => { if (viewingStack && stack?.kind !== 'imageStack') setViewingStack(null); }, [viewingStack, stack?.kind]);
   const focusCanvas = () => { const element = stageRef.current?.container(); if (element) { element.tabIndex = -1; element.focus({ preventScroll: true }); } };
+  useEffect(() => { if (viewingStack && stack?.kind !== 'imageStack') { setViewingStack(null); focusCanvas(); } }, [viewingStack, stack?.kind]);
+  async function exportGraphic(ids: string[], lines: string[], format: 'png' | 'svg', save = false) {
+    // 关系快照也纳入选中对象之间的连线，单独选择的外部端点固定在原世界位置。
+    const snapshot = copyCanvasSelection(editor, ids, lines);
+    // 路径使用原画布的障碍物和端点，裁掉未选对象只影响可见内容。
+    const exportedLines = new Set(snapshot.connections.map(line => line.id));
+    const drawnLines = document.connections.flatMap((connection, i) => exportedLines.has(connection.id) ? [{ connection, points: paths[i] }] : []);
+    const objects = snapshot.objects.map(object => canvasDisplayObject(object, tokens));
+    const nodes = <>
+      {snapshot.objects.map(object => {
+        const asset = 'assetId' in object && object.assetId ? assetsById.get(object.assetId) : undefined;
+        return <ObjectView key={object.id} object={object} assets={snapshot.assets} assetPath={asset?.status === 'missing' ? undefined : asset?.path} assetKind={asset?.kind} assetName={asset?.name}
+          note={object.kind === 'note' ? notesById.get(object.noteId) : undefined} analysis={analysis[object.id]} markers={markersByMedia.get(object.id) ?? noMarkers}
+          scale={1} tool="select" selected={false} trimMode={false} onSelect={() => undefined} onSeek={() => undefined}/>;
+      })}
+      {drawnLines.map(({ connection, points }) => <ConnectionView key={connection.id} connection={connection} points={points} document={snapshot} accent={accent} selected={false}/>)}
+    </>;
+    await withExportScene(nodes, stage => copyCanvasGraphic(stage, objects, snapshot.connections.map(line => line.id), format, save ? snapshot.name || 'canvas' : undefined));
+  }
   return <><Stage ref={stageRef} onContextMenu={event => {
     event.evt.preventDefault();
     const id = objectIdFromNode(event.target);
@@ -529,17 +606,25 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       const stage = event.target.getStage(); if (!stage) return;
       if (event.evt.button === 0) { suppressSelectionClick.current = false; focusCanvas(); }
       const hit = document.objects.find(object => object.id === objectIdFromNode(event.target));
+      if (event.evt.button === 0 && event.evt.detail === 1) {
+        firstTextClick.current = tool === 'select' && hit && !hit.locked && isTextObject(hit) && !space.current ? hit.id : null;
+      }
       if (hit?.locked && event.evt.button === 0 && !space.current) { onSelect([...editor.expandObjectIds([hit.id])]); return; }
       if (event.evt.button === 2) { event.evt.preventDefault(); cancel(); return; }
-      if (event.evt.button === 1 || space.current) { gesture.current = { kind: 'pan', start: { x: event.evt.clientX, y: event.evt.clientY }, camera: { x: stage.x(), y: stage.y() } }; if (space.current) onSpacePan(); event.evt.preventDefault(); return; }
+      if (event.evt.button === 1 || space.current) {
+        const camera = { x: stage.x(), y: stage.y() };
+        gesture.current = { kind: 'pan', start: { x: event.evt.clientX, y: event.evt.clientY }, camera, latest: camera, cullCenter: camera, frame: null };
+        stage.listening(false); if (space.current) onSpacePan(); event.evt.preventDefault(); return;
+      }
       const point = worldPoint(stage); if (!point) return;
-      if (tool === 'text') { gesture.current = { kind: 'text', start: point }; return; }
+      if (tool === 'text') { gesture.current = { kind: 'text', start: point, existing: hit && isTextObject(hit) ? hit.id : undefined }; return; }
       if (shapeKinds.includes(tool as typeof shapeKinds[number])) { gesture.current = { kind: 'shape', shape: tool as typeof shapeKinds[number], start: point }; return; }
       if (tool === 'select' && event.evt.button === 0) {
         const connectionId = connectionIdFromNode(event.target);
         if (connectionId) {
           event.evt.preventDefault();
           const side = event.target.name().split(' ')[0];
+          if (side.startsWith('waypoint:')) { gesture.current = { kind: 'waypoint', id: connectionId, index: Number(side.slice(9)) }; return; }
           if (side === 'endpoint-from' || side === 'endpoint-to') { setConnecting(true); gesture.current = { kind: 'endpoint', id: connectionId, side: side === 'endpoint-from' ? 'from' : 'to', start: point }; return; }
           const additive = event.evt.ctrlKey || event.evt.shiftKey;
           const connections = additive ? selectedConnections.includes(connectionId) ? selectedConnections.filter(id => id !== connectionId) : [...selectedConnections, connectionId] : selectedConnections.includes(connectionId) ? selectedConnections : [connectionId];
@@ -600,10 +685,15 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     onMouseMove={event => {
       const active = gesture.current, stage = event.target.getStage(); if (!active || !stage) return;
       if (active.kind === 'pan') {
-        stage.position({ x: active.camera.x + event.evt.clientX - active.start.x, y: active.camera.y + event.evt.clientY - active.start.y });
-        const canvas = stage.container().closest<HTMLElement>('.canvas');
-        if (canvas) canvas.style.backgroundPosition = `${stage.x()}px ${stage.y()}px`;
-        stage.batchDraw();
+        active.latest = { x: active.camera.x + event.evt.clientX - active.start.x, y: active.camera.y + event.evt.clientY - active.start.y };
+        if (active.frame === null) {
+          // 第一个输入当下生效，同一帧的高频输入共用最终坐标，Konva 的自动绘制保持启用。
+          panTo(stage, active.latest);
+          active.frame = requestAnimationFrame(() => {
+            active.frame = null;
+            if (gesture.current === active && stageRef.current === stage) panTo(stage, active.latest);
+          });
+        }
         return;
       }
       const point = worldPoint(stage); if (!point) return;
@@ -612,7 +702,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         const dx = point.x - source.x - source.width / 2, dy = point.y - source.y - source.height / 2;
         const local = { x: dx * Math.cos(angle) + dy * Math.sin(angle) + source.width / 2, y: -dx * Math.sin(angle) + dy * Math.cos(angle) + source.height / 2 };
         const adjustments = adjustedShape(source, active.handle, local);
-        editor.preview(draft => { const target = draft.objects.find(object => object.id === source.id); if (target && 'fill' in target) target.adjustments = adjustments; });
+        editor.editObjects([source.id], target => { if ('fill' in target) target.adjustments = adjustments; }, 'preview');
         return;
       }
       if (active.kind === 'move') {
@@ -627,8 +717,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       }
       if (active.kind === 'crop') {
         const dx = (point.x - active.start.x) / active.object.width, dy = (point.y - active.start.y) / active.object.height;
-        editor.preview(draft => {
-          const image = draft.objects.find(item => item.id === active.object.id);
+        editor.editObjects([active.object.id], image => {
           if (image?.kind !== 'image') return;
           if (!active.corner) {
             image.crop = { ...active.crop, x: Math.max(0, Math.min(1 - active.crop.width, active.crop.x + dx)), y: Math.max(0, Math.min(1 - active.crop.height, active.crop.y + dy)) };
@@ -642,7 +731,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
           if (active.corner.includes('n')) top = Math.max(0, Math.min(bottom - min, top + dy));
           if (active.corner.includes('s')) bottom = Math.min(1, Math.max(top + min, bottom + dy));
           image.crop = { x: left, y: top, width: right - left, height: bottom - top };
-        });
+        }, 'preview');
         return;
       }
       if (active.kind === 'scrub') {
@@ -657,20 +746,22 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       }
       if (active.kind === 'scale-time') {
         const seconds = (active.outUs - active.inUs) / 1_000_000;
-        if (seconds > 0) editor.preview(draft => {
-          const media = draft.objects.find(item => item.id === active.mediaId);
+        if (seconds > 0) editor.editObjects([active.mediaId], media => {
           if (media?.kind === 'media') media.pixelsPerSecond = Math.min(120, Math.max(10, Math.round((point.x - active.x) / seconds)));
-        });
+        }, 'preview');
         return;
       }
       if (active.kind === 'trim') {
         const sourceUs = Math.round(active.inUs + (point.x - active.x) / active.pixelsPerSecond * 1_000_000);
-        editor.preview(draft => {
-          const media = draft.objects.find(item => item.id === active.mediaId);
+        editor.editObjects([active.mediaId], media => {
           if (media?.kind !== 'media') return;
           if (active.side === 'in') media.inUs = Math.max(0, Math.min(active.outUs - 100_000, sourceUs));
           else media.outUs = Math.max(active.inUs + 100_000, Math.min(active.durationUs, sourceUs));
-        });
+        }, 'preview');
+        return;
+      }
+      if (active.kind === 'waypoint') {
+        editor.editConnections([active.id], connection => { if (connection.waypoints?.[active.index]) connection.waypoints[active.index] = point; }, 'preview');
         return;
       }
       if (active.kind === 'endpoint') {
@@ -678,7 +769,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         const connection = document.connections.find(item => item.id === active.id);
         if (!connection) return;
         const preview = snapConnection(connection, active.side, point);
-        editor.preview(draft => { const target = draft.connections.find(item => item.id === active.id); if (target) target[active.side] = preview[active.side]; });
+        editor.editConnections([active.id], target => { target[active.side] = preview[active.side]; }, 'preview');
         return;
       }
       if (active.kind === 'brush') { active.points.push(point); previewLine.current?.points(active.points.flatMap(item => [item.x, item.y])); previewLine.current?.show(); previewLine.current?.getLayer()?.batchDraw(); return; }
@@ -697,7 +788,17 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       previewRect.current?.setAttrs({ x: Math.min(active.start.x, point.x), y: Math.min(active.start.y, point.y), width: Math.abs(point.x - active.start.x), height: Math.abs(point.y - active.start.y), visible: true });
       previewRect.current?.getLayer()?.batchDraw();
     }}
-    onMouseUp={event => { const stage = event.target.getStage(); if (stage) finish(stage, event.target); }}
+    onMouseUp={event => {
+      const stage = event.target.getStage();
+      if (!stage) return;
+      // Chromium 按用户系统设置提供点击次数。用逻辑对象 ID 配对，文字图层重绘或点到字边缘都可双击。
+      const id = objectIdFromNode(event.target);
+      const action = gesture.current?.kind;
+      const edit = tool === 'select' && event.evt.button === 0 && event.evt.detail === 2 && id && id === firstTextClick.current
+        && (action === 'move' || action === 'resize') && !transformRef.current && !space.current;
+      finish(stage, event.target, event.evt);
+      if (edit && id) editObjectText(id);
+    }}
     onWheel={event => {
       event.evt.preventDefault();
       const stage = event.target.getStage();
@@ -705,8 +806,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       const object = document.objects.find(item => item.id === objectId);
       if (event.evt.ctrlKey && object?.kind === 'media') {
         // 轨道上 Ctrl + 滚轮只改变时间显示比例，不改变裁剪区间和画布相机。
-        editor.execute(draft => {
-          const target = draft.objects.find(item => item.id === object.id);
+        editor.editObjects([object.id], target => {
           if (target?.kind === 'media') target.pixelsPerSecond = Math.min(120, Math.max(10, Math.round(target.pixelsPerSecond * (event.evt.deltaY > 0 ? 0.9 : 1.1))));
         });
         return;
@@ -729,13 +829,12 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       const id = objectIdFromNode(event.target);
       const object = document.objects.find(item => item.id === id);
       if (!object) return;
+      if (isTextObject(object)) return;
       if (object.kind === 'note') { onOpenNote(object.noteId); return; }
       if (object.kind === 'imageStack') { onSelect([object.id]); setViewingStack(object.id); return; }
       if (object.locked) return;
       onSelect([object.id]);
       onOpenInspector();
-      // 展开属性面板时同时恢复原位文字输入；未设置 text 的空形状也应可编辑。
-      if (isTextObject(object)) setEditing({ id: object.id });
     }}>
     <Layer>
       {visibleObjects.map(object => { const asset = 'assetId' in object && object.assetId ? assetsById.get(object.assetId) : undefined; const note = object.kind === 'note' ? notesById.get(object.noteId) : undefined; return <ObjectView assets={document.assets} onOpenStack={setViewingStack} scale={document.camera.scale} key={object.id} object={object} tool={tool} selected={selected.includes(object.id) && editing?.id !== object.id} hideText={editing?.id === object.id} trimMode={trimMode && playback?.mediaId === object.id} assetPath={asset?.path} assetName={asset?.name} assetKind={asset?.kind} analysis={analysis[object.id]} markers={(markersByMedia.get(object.id) ?? noMarkers)} playheadUs={playback?.mediaId === object.id ? playback.timeUs : undefined} note={note} onSelect={additive => { if (suppressSelectionClick.current) return; setSelection(additive ? (selected.includes(object.id) ? selected.filter(id => id !== object.id) : [...selected, object.id]) : [object.id], additive ? selectedConnections : []); }} onSeek={(timeUs, play) => onPlayback(object.id, timeUs, play)} />; })}
@@ -754,11 +853,10 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       {markerGhost?.targetId && (() => { const target = document.objects.find(item => item.id === markerGhost.targetId); if (!target || target.kind !== 'text') return null; return <Rect x={target.x} y={target.y} width={target.width} height={target.height} stroke={accent} strokeWidth={2} dash={[4, 4]} fill={colorToRgba(tokens.primary, 0.12)} listening={false} />; })()}
     </Layer>
     <Layer>
-      {document.connections.map(connection => {
-        const start = resolveAnchor(document, connection.from), end = resolveAnchor(document, connection.to);
-        const from = resolveAnchor(document, connection.from, end ?? undefined), to = resolveAnchor(document, connection.to, start ?? undefined);
-        if (!from || !to || Math.max(from.x, to.x) < visible.left || Math.min(from.x, to.x) > visible.right || Math.max(from.y, to.y) < visible.top || Math.min(from.y, to.y) > visible.bottom) return null;
-        return <ConnectionView key={connection.id} connection={connection} document={document} accent={accent} selected={selectedConnections.includes(connection.id)} />;
+      {document.connections.map((connection, i) => {
+        const points = paths[i];
+        if (!points.length || points.every((x,j) => j%2 === 1 || x < visible.left) || points.every((x,j) => j%2 === 1 || x > visible.right) || points.every((y,j) => j%2 === 0 || y < visible.top) || points.every((y,j) => j%2 === 0 || y > visible.bottom)) return null;
+        return <ConnectionView key={connection.id} connection={connection} points={points} document={document} accent={accent} selected={selectedConnections.includes(connection.id)} />;
       })}
       <Line ref={previewLine} points={[]} stroke={accent} strokeWidth={2} listening={false} visible={false} />
       <Rect ref={previewRect} stroke={accent} dash={[5, 4]} fill={colorToRgba(tokens.primary, 0.13)} listening={false} visible={false} />
@@ -767,7 +865,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       {/* 对象和箭头复用原渲染器及同一透明度；原件留在原位，虚影始终在内容上方。 */}
       <Group opacity={0.4}>
         {ghosts.objects.map(ghost => { const asset = 'assetId' in ghost && ghost.assetId ? assetsById.get(ghost.assetId) : undefined; const note = ghost.kind === 'note' ? notesById.get(ghost.noteId) : undefined; return <ObjectView assets={document.assets} onOpenStack={setViewingStack} scale={document.camera.scale} key={ghost.id} object={ghost} tool={tool} selected={false} trimMode={false} assetPath={asset?.path} assetName={asset?.name} assetKind={asset?.kind} analysis={analysis[ghost.id]} markers={markersByMedia.get(ghost.id) ?? noMarkers} note={note} onSelect={() => undefined} onSeek={() => undefined} />; })}
-        {transform && ghosts.connections.map(connection => <ConnectionView key={connection.id} connection={connection} document={transform.document} accent={accent} selected={false} />)}
+        {transform && ghosts.connections.map(connection => <ConnectionView key={connection.id} connection={connection} points={connectionPoints(ghostAnchors, connection)} document={transform.document} accent={accent} selected={false} />)}
       </Group>
     </Layer>
     <Layer>
@@ -778,7 +876,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
           {DEFAULT_CONNECTION_PORTS.map(port => <Circle key={port.id} name={`connection-port:${port.id} editor-decoration`} x={port.x * width} y={port.y * object.height} radius={4 / document.camera.scale} hitStrokeWidth={10 / document.camera.scale} stroke={canvasInk(accent, [colorToHex(tokens.card)])} strokeWidth={1.5 / document.camera.scale} fill={colorToHex(tokens.card)} onMouseEnter={event => { event.target.getStage()!.container().style.cursor = 'crosshair'; }} onMouseLeave={event => { event.target.getStage()!.container().style.cursor = ''; }}/>) }
         </Group>;
       })}
-      {connectionFeedback?.connection && <Group listening={false}><ConnectionView connection={connectionFeedback.connection} document={document} accent={accent} selected={false} /></Group>}
+      {connectionFeedback?.connection && <Group listening={false}><ConnectionView connection={connectionFeedback.connection} points={connectionPoints(anchors, connectionFeedback.connection)} document={document} accent={accent} selected={false} /></Group>}
       {/* 裁剪角点置于附着点上方，二者重合时优先完成当前图片的裁剪操作。 */}
       {tool === 'select' && visibleObjects.map(object => {
         if (object.kind !== 'image' || !object.crop || object.locked || !selected.includes(object.id)) return null;
@@ -798,7 +896,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       </Group>}
     </Layer>
   </Stage>{editing && editingObject && isTextObject(editingObject) && <CanvasTextEditor key={editing.id} object={canvasDisplayObject(editingObject, tokens)} camera={document.camera} onCommit={commitText} onCancel={() => setEditing(null)} />}
-    <CanvasObjectMenu target={contextMenu} editor={editor} close={() => setContextMenu(null)} select={onSelect} focus={focusCanvas} editText={id => setEditing({ id })} inspect={onOpenInspector} openStack={setViewingStack} openNote={onOpenNote} connect={() => onTool('arrow')} exportGraphic={(objects, format) => copyCanvasGraphic(stageRef.current!, objects.map(object => canvasDisplayObject(object, tokens)), format)}/>
+    <CanvasObjectMenu target={contextMenu} editor={editor} close={() => setContextMenu(null)} select={onSelect} focus={focusCanvas} editText={id => setEditing({ id })} inspect={onOpenInspector} openStack={setViewingStack} openNote={onOpenNote} connect={() => onTool('arrow')} exportGraphic={exportGraphic}/>
     {stack?.kind === 'imageStack' && <ImageStackViewer key={stack.id} stack={stack} assets={document.assets} editor={editor} onClose={() => setViewingStack(null)} />}
   </>;
 }

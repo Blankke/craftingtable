@@ -10,7 +10,7 @@ describe('可调整形状与书写方向', () => {
     const source = { ...newDocument('历史项目'), schemaVersion: 4 };
     const result = readProjectDocument(source);
     expect(result.migrated).toBe(true);
-    expect(result.document).toEqual({ ...source, schemaVersion: 5 });
+    expect(result.document).toEqual({ ...source, schemaVersion: 6 });
   });
   it('圆角随最短边缩放，调节点与几何一致', () => {
     const object = { ...base, kind: 'roundedRectangle' };

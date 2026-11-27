@@ -77,6 +77,8 @@ Press **Ctrl+V** on the canvas to paste text or images. Text creates a 320px-wid
 
 Select at least two images or image stacks, right-click and choose **Stack images**. Existing stacks can be merged with more images or other stacks. Click the stack’s image-count button or double-click it to browse with a folding spread effect in a larger window, fitted to each image’s proportions. Use the wheel, toolbar buttons or **+ / −** to zoom from 50% to 500% of the fitted size. Drag a zoomed image to inspect details; **0** or **Fit to window** resets the view. At the fitted size, drag to turn pages. **Ctrl + arrow keys**, arrow keys, buttons on the image’s left and right sides, and the thumbnail grid change images and reset the zoom. Drag to a gap between thumbnails to insert an image at the highlighted position; the first image is the cover. Release to save, press Esc to cancel, or focus a thumbnail and use **Alt + arrow keys**. In the spread view, Alt + arrow keys reorder the current image even when a toolbar button has focus. Locked stacks can only be viewed. Add a separate caption below each image; captions remain visible while browsing and are saved with the project. Choose **Unstack images** to restore the images with their captions, crops and connections. **Ctrl+Z** undoes reordering, stacking, merging or unstacking in one step. Project undo also works inside the viewer; caption fields retain text undo. Each image folds at its own fitted dimensions without adopting the next image’s aspect ratio or showing a white paper background.
 
+Right-click a photo in the spread or thumbnail grid to choose **Remove from stack** or **Delete image**. Removing a photo from its stack puts it back on the canvas at its original position, size and angle, with its caption, crop and connections. Deleting removes the photo and its attached connections. The library entry is removed when the project has no other reference to the image. When one photo remains, it becomes an individual canvas image. **Ctrl+Z** undoes either operation. Press **Shift+F10** on the focused viewer or thumbnail to open the menu.
+
 Double-click **Arrow**, **Brush** or **Text** to keep using the tool; a pin marks this state. Press **Esc** or select another tool to exit. With persistent Text, click or drag on the canvas to place a text box, finish editing, then place another. **Shift+Enter** on a focused tool button provides the same action. A single click selects a tool. Double-click a shape or Text to place one object, or drag it onto the canvas. Text stays active after double-click placement; Arrow returns to Select after a single drawing, and Brush draws continuously. Double-click or drag library items to place them. Selection uses a dashed outline and four square resize handles with a constant screen size. Drag any corner to resize. Drag an arrow as a whole, or box-select it with objects to move, copy or delete them together. Arrows and objects share a translucent drag preview: originals stay in place until release commits the move. Shapes, text boxes, images, stacks and audio expose four round attachment points when selected. Drag from a point to create an arrow, or use the Arrow tool to attach an endpoint; connections follow movement, rotation and resizing. Nearby endpoints snap onto attachment points with a highlighted double ring. A slightly wider release radius prevents jitter; drawing arrows and editing endpoints share this feedback. Moving an arrow alone detaches endpoints from objects outside the moving selection. Selected arrows expose two independently draggable endpoints: drop on an object to connect or on empty space for a free endpoint. Release to save, Ctrl+Z to undo, or Esc to cancel.
 
 Right-click a canvas object to delete, cut, copy, paste, duplicate, copy as an image/SVG, group, lock, change stacking order or edit its style. Image menus open cropping; note cards open their content. Object information, external links and custom connection points are editable from the same menu. Default styles are stored locally by object type and apply to newly created objects. Right-click empty space for paste, select all, undo and redo.
@@ -88,6 +90,7 @@ The Notes, Assets and Canvas cards inside a project folder open their correspond
 | Action | Shortcut |
 | --- | --- |
 | Cut / copy / paste; duplicate | Ctrl+X / C / V; canvas Ctrl+D |
+| Copy style / paste style | Select one source and press Ctrl+Alt+C. Select one or more targets and press Ctrl+Alt+V. Both commands are also in the context menu. |
 | Group / ungroup; lock / unlock | Canvas Ctrl+G / Ctrl+Shift+G; Ctrl+L |
 | Bring forward / send backward; front / back | Ctrl+] / [; Ctrl+Shift+] / [ |
 | Bold / italic / underline | Ctrl+B / I / U |
@@ -105,6 +108,10 @@ Supported imports include TXT, MD, PNG, JPEG, WebP, AVIF, GIF, BMP, MP3, WAV, M4
 
 ## Your project files
 
+In the current source build, **Ctrl+Shift+F** searches notes, canvas objects, assets and media markers. The note sidebar shows backlinks. Use the Markdown ZIP export to share a note with its images.
+
+Right-click selected canvas nodes to arrange them or export the selection. Right-click empty canvas space to export the whole diagram as PNG or SVG, or exchange a diagram with draw.io. Import one page at a time. Basic shapes, text, groups, endpoints and orthogonal waypoints stay editable. The importer lists unsupported content before applying changes.
+
 ```text
 My project/
 ├── project.json   # Canvas, notes, markers and relationships
@@ -115,11 +122,11 @@ My project/
 
 New projects default to `Documents/工作台`. To move or back up a project, copy the whole folder and choose **Open project folder** on the home screen. Image cropping and media trimming preserve the source files. If a source goes missing, use **Relink** in the asset library.
 
-Choose **Settings → Image compression**, with **Lossy** selected by default. The preference persists locally and applies to future imports, drops, pastes and relinks. Lossy mode converts suitable PNG, JPEG and lossless WebP files to high-quality AVIF at their original dimensions, using 4:4:4 chroma and 10-bit encoding. Transparent images use the smaller of lossy and lossless WebP, with alpha verified separately. Lossless mode replaces PNGs only when WebP is smaller and decoded RGBA pixels match. Both modes store the chosen file once. Animated, high bit depth, specially profiled and unsuitable inputs retain their format; existing AVIF is copied directly. Changing this setting leaves existing assets as they are.
+The workbench stores imported, dropped, pasted and relinked images byte for byte. Their format, pixels, transparency, animation and color information are preserved. Existing PNG, JPEG, WebP and AVIF assets keep their original paths.
 
 Canvas previews follow display size, device scale and crop, share decoded images and release them outside the viewport. Library and overview thumbnails use small previews; the stack viewer loads nearby pages and uses the full image for zoomed details. Image exports also load the full image. Rebuildable previews are capped at 128 MiB / 256 files; decoded memory depends on visible content.
 
-To optimize an existing project, close the application and development server, then run `node scripts/maintenance/optimize-project-images.mjs "project-folder"` from the repository root to inspect its image count and size. Add `--apply` to run with progress, using lossy mode by default; add `--mode=lossless` for lossless mode. The script applies the import policy, updates the main document and every recovery snapshot, then removes replaced files. Rerun after an interruption; opening the project also completes any prepared reference update first. Changing modes cannot restore details already removed by lossy compression.
+To optimize an existing project, close the application and development server, then run `node scripts/maintenance/optimize-project-images.mjs "project-folder"` from the repository root to inspect image count and size. Add `--apply` to compare the original PNG, high-compression PNG and two lossless WebP candidates. The smallest file with identical dimensions and decoded RGBA pixels wins. Animated, high bit depth and specially profiled images retain their original files. The script reports progress, updates project and recovery references and resumes interrupted replacements.
 
 ## Build from source
 
@@ -141,6 +148,7 @@ On PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`. `dev` ope
 | `npm run verify` | Run unit, tooling and Electron end-to-end checks. |
 | `node scripts/visual/preview-canvas-controls.mjs` | After building, capture image counts, settings, vertical text, adjustment handles and insertion sorting in light/dark themes at 100%/150%; use `--baseline` before changes. |
 | `npm run profile:performance -- sample` | Profile history memory, layout/color costs and wheel frame times with 300 rich-text objects; results and screenshots go to `test-results/performance/`. |
+| `node scripts/test/profile-first-pan.mjs sample 3` | After building on Windows, measure the splash and first pan three times with 300 mixed objects, 150% scaling and normal GPU settings. Results are in `test-results/first-pan-performance/`. |
 | `npm run visual:release` | Reproduce media stability, proportion-lock, icon and splash checks at two scales and themes. |
 | `npm run dist:win` | Build Windows installer and portable EXE on Windows. |
 | `npm run dist:linux` | Build AppImage, DEB and RPM on Linux; requires `binutils` (ar), `rpm`/`rpmbuild` and `xz-utils`. |

@@ -1,23 +1,13 @@
 import { shareSnapshot } from './shareSnapshot';
-import { documentSchema, objectAssetIds, objectMemberIds, type CanvasObject, type ConnectionStyle, type ProjectDocument, validateRelations } from './document';
-import { newNote, noteAssetIds, noteAnnotationIds, refreshAnnotationReferences, type Note } from './note';
+import { documentSchema, objectAssetIds, objectMemberIds, objectSchema, type CanvasObject, type ConnectionStyle, type ProjectDocument, validateRelations } from './document';
+import { newNote, noteAnnotationIds, refreshAnnotationReferences, type Note } from './note';
 import type { RichTextDocument } from './richText';
 import { canvasTextFromPlainText } from './canvasText';
 import { styleOf } from './appearance';
+import { expandedStackImages, removeStackMemberImages, updateStackCover } from './imageStack';
+import { lockedObjectAssets, referencedNoteAssets, removeUnreferencedImageAssets } from './assetReferences';
 
 export type Arrangement = 'left' | 'center-x' | 'right' | 'top' | 'middle-y' | 'bottom' | 'distribute-x' | 'distribute-y';
-
-// 拆开和继续合并共用世界坐标换算，避免叠图移动、缩放或旋转后丢失图片位置。
-function expandedStackImages(stack: Extract<CanvasObject, { kind: 'imageStack' }>): Extract<CanvasObject, { kind: 'image' }>[] {
-  const scaleX = stack.width / stack.images[0].width, scaleY = stack.height / stack.images[0].height;
-  const radians = (stack.rotation ?? 0) * Math.PI / 180;
-  return stack.images.map(image => {
-    const cx = (image.x + image.width / 2) * scaleX - stack.width / 2, cy = (image.y + image.height / 2) * scaleY - stack.height / 2;
-    return { ...structuredClone(image), x: stack.x + stack.width / 2 + cx * Math.cos(radians) - cy * Math.sin(radians) - image.width * scaleX / 2,
-      y: stack.y + stack.height / 2 + cx * Math.sin(radians) + cy * Math.cos(radians) - image.height * scaleY / 2,
-      width: image.width * scaleX, height: image.height * scaleY, rotation: (image.rotation ?? 0) + (stack.rotation ?? 0), groupId: stack.groupId };
-  });
-}
 
 // 命令提交完整事实快照；一次手势只在结束时提交一次，撤销粒度与用户操作一致。
 export class Editor {
@@ -26,7 +16,9 @@ export class Editor {
   private redoStack: ProjectDocument[] = [];
   private previewBase: ProjectDocument | null = null;
   private listeners = new Set<() => void>();
-  constructor(document: ProjectDocument, private normalizeObject: (object: CanvasObject) => void = () => {}, private initializeObject: (object: CanvasObject) => CanvasObject = object => object) { this.current = documentSchema.parse(document); this.current.objects.forEach(this.normalizeObject); validateRelations(this.current); }
+  constructor(document: ProjectDocument, private normalizeObject: (object: CanvasObject) => void = () => {}, private initializeObject: (object: CanvasObject) => CanvasObject = object => object, normalizeInitial = (objects: CanvasObject[]) => objects.forEach(normalizeObject)) {
+    this.current = documentSchema.parse(document); normalizeInitial(this.current.objects); validateRelations(this.current);
+  }
   get document(): ProjectDocument { return this.current; }
   // 后台副作用读取最近提交，连续预览只影响画布显示，不取消已有媒体任务。
   get committedDocument(): ProjectDocument { return this.previewBase ?? this.current; }
@@ -44,6 +36,64 @@ export class Editor {
     if (next.x === old.x && next.y === old.y && next.scale === old.scale) return;
     this.undoStack.push(this.current); this.redoStack = [];
     this.current = { ...this.current, camera: next, revision: this.current.revision + 1 };
+    this.emit();
+  }
+  // 使用示例：editObjects([id], object => { object.x = 100; }, 'preview')；预览始终从手势起点计算。
+  editObjects(ids: Iterable<string>, change: (object: CanvasObject) => void, mode: 'commit' | 'preview' = 'commit'): void {
+    if (mode === 'commit' && this.previewBase) this.commitPreview();
+    const base = this.previewBase ?? this.current, selected = new Set(ids);
+    let changed = false, referencesChanged = false;
+    const objects = base.objects.map(original => {
+      if (!selected.has(original.id)) return original;
+      const draft = structuredClone(original);
+      change(draft);
+      this.normalizeObject(draft);
+      const next = shareSnapshot(original, objectSchema.parse(draft));
+      if (next === original) return original;
+      if (next.kind === 'media' && next.inUs >= next.outUs) throw Error('裁剪区间无效');
+      // 身份、素材和分组会影响其他实体；常见尺寸、内容、颜色变动只需验证当前对象。
+      referencesChanged ||= next.id !== original.id || next.kind !== original.kind || next.groupId !== original.groupId ||
+        ('assetId' in next ? next.assetId : null) !== ('assetId' in original ? original.assetId : null) ||
+        ('noteId' in next ? next.noteId : null) !== ('noteId' in original ? original.noteId : null) ||
+        (next.kind === 'imageStack' && original.kind === 'imageStack' && next.images !== original.images);
+      changed = true;
+      return next;
+    });
+    const next = changed ? { ...base, objects } : base;
+    if (referencesChanged) validateRelations(next);
+    this.finishEntityEdit(base, next, mode);
+  }
+  editConnections(ids: Iterable<string>, change: (connection: ProjectDocument['connections'][number]) => void, mode: 'commit' | 'preview' = 'commit'): void {
+    if (mode === 'commit' && this.previewBase) this.commitPreview();
+    const base = this.previewBase ?? this.current, selected = new Set(ids);
+    if (!selected.size) return;
+    let connections = base.connections, referencesChanged = false, matched = false;
+    for (const [index, original] of base.connections.entries()) {
+      if (!selected.has(original.id)) continue;
+      matched = true;
+      const draft = structuredClone(original);
+      change(draft);
+      const current = shareSnapshot(original, documentSchema.shape.connections.element.parse(draft));
+      if (current === original) continue;
+      if (connections === base.connections) connections = base.connections.slice();
+      connections[index] = current;
+      referencesChanged ||= current.id !== original.id || current.from !== original.from || current.to !== original.to;
+    }
+    if (!matched) return;
+    const next = connections === base.connections ? base : { ...base, connections };
+    if (referencesChanged) validateRelations(next);
+    this.finishEntityEdit(base, next, mode);
+  }
+  private finishEntityEdit(base: ProjectDocument, next: ProjectDocument, mode: 'preview' | 'commit'): void {
+    if (mode === 'preview') {
+      this.previewBase = base;
+      this.current = next;
+    } else {
+      if (next === base) return;
+      this.undoStack.push(base);
+      this.redoStack = [];
+      this.current = { ...next, revision: base.revision + 1 };
+    }
     this.emit();
   }
   execute(change: (draft: ProjectDocument) => void): void {
@@ -102,13 +152,16 @@ export class Editor {
     this.execute(draft => {
       const selected = this.expandObjectIds(ids, draft);
       if (draft.objects.some(object => selected.has(object.id) && object.locked)) return;
-      const removed = new Set(draft.objects.filter(object => selected.has(object.id)).flatMap(objectMemberIds));
+      const removedObjects = draft.objects.filter(object => selected.has(object.id));
+      const candidates = removedObjects.flatMap(objectAssetIds);
+      const removed = new Set(removedObjects.flatMap(objectMemberIds));
       const removedMarkers = new Set(draft.markers.filter(marker => removed.has(marker.mediaId)).map(marker => marker.id));
       draft.objects = draft.objects.filter(object => !removed.has(object.id));
       draft.markers = draft.markers.filter(marker => !removedMarkers.has(marker.id));
       draft.connections = draft.connections.filter(connection => !connectionIds.includes(connection.id) && [connection.from, connection.to].every(anchor =>
         anchor.kind === 'free' || (anchor.kind === 'object' && !removed.has(anchor.objectId)) || (anchor.kind === 'time' && !removedMarkers.has(anchor.markerId))));
       this.pruneEmptyGroups(draft);
+      removeUnreferencedImageAssets(draft, candidates, this.current.notes);
     });
   }
   addObject(object: CanvasObject): void { this.execute(draft => { draft.objects.push(this.initializeObject(object)); }); }
@@ -165,9 +218,26 @@ export class Editor {
     });
   }
   removeAsset(id: string): void {
-    if (this.current.objects.some(object => objectAssetIds(object).includes(id))) throw Error('素材仍被画布对象引用');
-    if (this.current.notes.some(note => noteAssetIds(note).includes(id))) throw Error('素材仍被笔记引用');
-    this.execute(draft => { draft.assets = draft.assets.filter(asset => asset.id !== id); });
+    const asset = this.current.assets.find(item => item.id === id);
+    if (!asset) return;
+    if (referencedNoteAssets(this.current.notes, [asset]).has(id)) throw Error('素材仍被笔记引用');
+    const placements = this.current.objects.filter(object => objectAssetIds(object).includes(id));
+    if (placements.length && asset.kind !== 'image') throw Error('素材仍被画布对象引用');
+    if (lockedObjectAssets(placements).has(id)) throw Error('图片仍被锁定对象引用');
+    this.execute(draft => {
+      const removed = new Set<string>();
+      for (const object of [...draft.objects]) {
+        if (object.kind === 'image' && object.assetId === id) removed.add(object.id);
+        if (object.kind === 'imageStack') {
+          const members = new Set(object.images.filter(image => image.assetId === id).map(image => image.id));
+          if (members.size) removeStackMemberImages(draft, object.id, members);
+        }
+      }
+      draft.objects = draft.objects.filter(object => !removed.has(object.id));
+      draft.connections = draft.connections.filter(connection => [connection.from, connection.to].every(anchor => anchor.kind !== 'object' || !removed.has(anchor.objectId)));
+      this.pruneEmptyGroups(draft);
+      draft.assets = draft.assets.filter(item => item.id !== id);
+    });
   }
   moveMarker(id: string, timeUs: number): void {
     this.execute(draft => { const marker = draft.markers.find(item => item.id === id); if (marker) marker.timeUs = Math.max(0, Math.round(timeUs)); });
@@ -226,7 +296,7 @@ export class Editor {
           return { ...anchor, point: { x: anchor.point.x + offset.x, y: anchor.point.y + offset.y } };
         };
         const from = mapAnchor(connection.from), to = mapAnchor(connection.to);
-        if (from && to) draft.connections.push({ id: crypto.randomUUID(), from, to, routing: connection.routing, style: connection.style ? structuredClone(connection.style) : undefined });
+        if (from && to) draft.connections.push({ ...structuredClone(connection), id: crypto.randomUUID(), from, to, ...(connection.waypoints && { waypoints: connection.waypoints.map(p => ({ x:p.x+offset.x, y:p.y+offset.y })) }) });
       }
     });
     return copiedIds;
@@ -259,15 +329,18 @@ export class Editor {
       const from = stack.images.findIndex(image => image.id === imageId), to = stack.images.findIndex(image => image.id === targetId);
       if (from < 0 || to < 0 || from === to) return;
       const cover = stack.images[0];
-      const scaleX = stack.width / cover.width, scaleY = stack.height / cover.height;
       stack.images.splice(to, 0, stack.images.splice(from, 1)[0]);
-      if (stack.images[0] === cover) return;
-      // 新封面使用自身尺寸；补偿旋转中心变化，拆开后每张图的世界坐标和比例保持不变。
-      const width = stack.images[0].width * scaleX, height = stack.images[0].height * scaleY;
-      const dx = (width - stack.width) / 2, dy = (height - stack.height) / 2, angle = (stack.rotation ?? 0) * Math.PI / 180;
-      stack.x += dx * Math.cos(angle) - dy * Math.sin(angle) - dx;
-      stack.y += dx * Math.sin(angle) + dy * Math.cos(angle) - dy;
-      stack.width = width; stack.height = height;
+      updateStackCover(stack, cover);
+    });
+  }
+  removeStackImage(stackId: string, imageId: string, action: 'detach' | 'delete'): void {
+    const stack = this.document.objects.find(object => object.id === stackId);
+    if (stack?.kind !== 'imageStack' || stack.locked) return;
+    const image = stack.images.find(image => image.id === imageId);
+    if (!image || image.locked) return;
+    this.execute(draft => {
+      removeStackMemberImages(draft, stackId, new Set([imageId]), action === 'detach');
+      if (action === 'delete') removeUnreferencedImageAssets(draft, [image.assetId], this.current.notes);
     });
   }
   unstackImages(id: string): string[] {
@@ -393,9 +466,7 @@ export class Editor {
     return textId;
   }
   updateConnectionStyle(id: string, patch: Partial<ConnectionStyle>): void {
-    this.execute(draft => {
-      const connection = draft.connections.find(item => item.id === id);
-      if (!connection) return;
+    this.editConnections([id], connection => {
       connection.style = { ...(connection.style ?? {}), ...patch };
     });
   }
@@ -443,6 +514,16 @@ export class Editor {
   }
   updateNote(id: string, change: (note: Note) => void): void {
     this.execute(draft => { const note = draft.notes.find(item => item.id === id); if (note) { change(note); refreshAnnotationReferences(note); } });
+  }
+  // 标题和受影响的入站链接同时提交，撤销或自动保存都只能看见完整版本。
+  renameNote(id: string, name: string, references: ReadonlyMap<string, RichTextDocument>): void {
+    this.execute(draft => {
+      for (const note of draft.notes) {
+        const document = references.get(note.id);
+        if (document) note.document = document;
+        if (note.id === id) note.name = name;
+      }
+    });
   }
   addNoteObject(noteId: string, position: { x: number; y: number }): string {
     const objectId = crypto.randomUUID();

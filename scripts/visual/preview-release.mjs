@@ -14,7 +14,7 @@ for (const scale of [1, 1.5]) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-release-'));
   const folder = path.join(root, 'projects', 'release-preview');
   await mkdir(path.join(folder, 'assets'), { recursive: true });
-  const document = { schemaVersion: 5, id: crypto.randomUUID(), name: '城市声音 · 创作工作台', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
+  const document = { schemaVersion: 6, id: crypto.randomUUID(), name: '城市声音 · 创作工作台', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
   for (const [index, kind, file] of [[0, 'video', 'sample.mp4'], [1, 'audio', 'sample.wav']]) {
     const assetId = crypto.randomUUID();
     await copyFile(path.resolve('tests/fixtures', file), path.join(folder, 'assets', file));
@@ -32,7 +32,11 @@ for (const scale of [1, 1.5]) {
     const page = await app.firstWindow();
     page.setDefaultTimeout(20_000);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 960));
-    await page.locator('.splash-title').evaluate(element => { element.style.transition = 'none'; element.style.strokeDashoffset = '0'; });
+    // 在相同的绝对时刻固定全部笔画，核对的是写完后的字形而非当时恰好写到的一笔。
+    const finishWriting = () => page.locator('.splash-svg').evaluate(element => {
+      for (const animation of element.getAnimations({ subtree: true })) { animation.pause(); animation.currentTime = 3000; }
+    });
+    await finishWriting();
     const helloBounds = await page.locator('.splash-title').evaluate(element => { const r = element.getBoundingClientRect(); return { width: r.width, height: r.height }; });
     await page.screenshot({ path: path.join(output, `hello-${scale}.png`) });
     if (!baseline) {
@@ -42,7 +46,7 @@ for (const scale of [1, 1.5]) {
           await page.getByRole('button', { name: '切换到深色模式', exact: true }).click();
           await page.evaluate(() => sessionStorage.removeItem('workbench-splash-shown'));
           await page.reload();
-          await page.locator('.splash-title').evaluate(element => { element.style.transition = 'none'; element.style.strokeDashoffset = '0'; });
+          await finishWriting();
           await page.screenshot({ path: path.join(output, `hello-dark-${scale}.png`) });
         }
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 768));

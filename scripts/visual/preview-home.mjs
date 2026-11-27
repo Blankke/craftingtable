@@ -19,10 +19,9 @@ try {
   await mkdir('test-results', { recursive: true });
   application = await _electron.launch({ executablePath: executable, args: [`--force-device-scale-factor=${scaleFactor}`, '.'], env: environment });
   const page = await application.firstWindow();
-  await page.locator('.splash path').waitFor();
+  await page.locator('.splash-svg').waitFor();
   await page.screenshot({ path: `test-results/hello-preview${suffix}.png` });
   await page.locator('.splash').waitFor({ state: 'detached' });
-  await page.locator('.plus').click();
   await page.getByRole('button', { name: '新建项目' }).click();
   await page.getByLabel('项目名称').fill('视觉预览');
   await page.getByRole('button', { name: '创建项目' }).click();

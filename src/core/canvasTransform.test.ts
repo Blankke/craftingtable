@@ -26,7 +26,7 @@ describe('对象与箭头的统一变换预览', () => {
     expect(ghosts.connections).toHaveLength(mode === '混合' ? 2 : 1);
     expect(editor.document).toBe(source); expect(editor.canUndo).toBe(false);
     if (ids.length) expect(connectionPoints(preview.document, ghosts.connections[0])).toEqual([330, 170, 500, 150]);
-    editor.execute(draft => applyCanvasTransform(draft, preview));
+    applyCanvasTransform(editor, preview);
     expect(editor.document.objects[0].x).toBe(ids.length ? 130 : 100);
     expect(source.objects[0].x).toBe(100);
     editor.undo(); expect(editor.document).toEqual({ ...source, revision: 2 }); expect(editor.canUndo).toBe(false);
@@ -37,7 +37,7 @@ describe('对象与箭头的统一变换预览', () => {
     const preview = { source, document: { ...source, objects: [resized] } };
     expect(connectionPoints(preview.document, transformGhosts(preview).connections[0])).toEqual([350, 170, 500, 150]);
     editor.execute(draft => { draft.objects[0].style = { ...styleOf(draft.objects[0]), opacity: .6 }; draft.connections[0].style = { label: '异步更新' }; });
-    editor.execute(draft => applyCanvasTransform(draft, preview));
+    applyCanvasTransform(editor, preview);
     expect(editor.document.objects[0]).toMatchObject({ width: 250, height: 140, style: { opacity: .6 } });
     expect(editor.document.connections[0].style?.label).toBe('异步更新');
     editor.undo(); expect(editor.document.objects[0]).toMatchObject({ width: 200, style: { opacity: .6 } });

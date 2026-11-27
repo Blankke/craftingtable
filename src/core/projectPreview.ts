@@ -9,6 +9,15 @@ export interface ProjectPreview {
   media?: string;
   note?: string;
 }
+export interface HomeProject {
+  name: string;
+  folder: string;
+  revision?: number;
+  updatedAt: number | null;
+  status: 'ready' | 'recovery' | 'invalid';
+  summary: { objects: number; assets: number; notes: number };
+  preview: ProjectPreview;
+}
 
 function xml(value: string): string {
   return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
@@ -27,6 +36,17 @@ export function buildProjectPreview(document: ProjectDocument, mediaByAsset: Rea
     const shapes = document.objects.slice(0, 80).map(object => {
       const x = object.x * scale + xOffset, y = object.y * scale + yOffset;
       const width = Math.max(2, object.width * scale), height = Math.max(2, object.height * scale);
+      // 首卡解码只需缩略视口内的内容。旋转、笔迹、叠图与特殊调节点可能越过名义边界，交给 SVG 裁切。
+      if (!object.rotation && object.kind !== 'stroke' && object.kind !== 'imageStack' && !('adjustments' in object && object.adjustments)) {
+        if (object.kind === 'text') {
+          // 正文预览字体不超过 15px，横排文字可能向右越出文字框；竖排行可能向左扩展。
+          if (object.writingMode !== 'vertical-rl' && (x > 270 || y > 180 || y + height < -30)) return '';
+        } else {
+          // 100 单位路径的描边也随宽高放大，超大形状需保留可能露在边缘的笔画。
+          const padX = Math.max(8, width / 100), padY = Math.max(8, height / 100);
+          if (x > 240 + padX || y > 150 + padY || x + width < -padX || y + height < -padY) return '';
+        }
+      }
       const rotation = object.rotation ? `rotate(${object.rotation} ${x + width / 2} ${y + height / 2})` : '';
       const rotated = (content: string) => rotation ? `<g transform="${rotation}">${content}</g>` : content;
       if (object.kind === 'imageStack') {

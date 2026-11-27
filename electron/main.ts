@@ -10,14 +10,26 @@ import { writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 import { readSettings, saveSettings } from './projectSettings';
-import { imageCompressionSchema } from '../src/core/imageCompression';
 import { developmentDirectories } from './devDirectories';
 import { mediaToolPath } from './mediaTools';
+import { writeProjectArchive } from './projectArchive';
+import { removedPhotoIndex } from './deletedPhotos';
+import { readCanvasClipboardImages } from './canvasClipboardReferences';
 
 // 媒体峰值通过 fetch 读取；显式启用标准 CORS 协议能力，以适配当前 Chromium。
 protocol.registerSchemesAsPrivileged([{ scheme: 'project-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 let worker: Electron.UtilityProcess;
 let projectFolder: string | null = null;
+const openedFolders = new Set<string>();
+async function openDesktopProject(selected: string) {
+  const folder = realpathSync(selected);
+  const sessionKey = process.platform === 'win32' ? folder.toLowerCase() : folder;
+  // 只在本会话首次打开且有待回收照片时读取剪贴板，避免破坏当前会话的撤销/剪切。
+  const firstOpen = !openedFolders.has(sessionKey);
+  openedFolders.add(sessionKey);
+  const protection = firstOpen && existsSync(path.join(folder, removedPhotoIndex)) ? await readCanvasClipboardImages() : 'unknown';
+  return call({ method: 'open', folder: selected, protectedPhotos: protection === 'unknown' ? undefined : protection });
+}
 let window: BrowserWindow;
 let quitting = false;
 let allowClose = false;
@@ -88,21 +100,24 @@ else app.whenReady().then(() => {
   const defaultRoot = e2eRoot ? path.join(e2eRoot, 'projects') : smoke ? path.join(app.getPath('temp'), 'media-workbench-smoke') : devDirectories ? devDirectories.projects : path.join(app.getPath('documents'), '工作台');
   const settings = readSettings(settingsFile, defaultRoot);
   let root = e2eRoot || smoke ? defaultRoot : settings.projectsRoot;
-  let imageCompression = settings.imageCompression;
-  ipcMain.handle('settings:get', () => ({ projectsRoot: root, imageCompression, documentSchemaVersion: PROJECT_SCHEMA_VERSION }));
-  ipcMain.handle('settings:image-compression', (event, input: unknown) => {
-    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw Error('无效的设置来源');
-    const selected = imageCompressionSchema.parse(input);
-    saveSettings(settingsFile, { projectsRoot: root, imageCompression: selected });
-    imageCompression = selected;
-    return { imageCompression };
-  });
+  ipcMain.handle('settings:get', () => ({ projectsRoot: root, documentSchemaVersion: PROJECT_SCHEMA_VERSION }));
   // 右键菜单复用系统剪贴板命令；固定白名单，不能执行任意主进程方法。
   ipcMain.handle('editing:clipboard', (event, command: unknown) => {
     const action = z.enum(['copy', 'cut', 'paste', 'pasteAndMatchStyle', 'selectAll']).parse(command);
     event.sender[action]();
   });
   ipcMain.handle('editing:clipboard-text', () => clipboard.readText());
+  ipcMain.handle('canvas:export', async (event, input: unknown) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw Error('无效的导出来源');
+    const { format, name, data } = z.object({ format: z.enum(['png', 'svg', 'drawio']), name: z.string().max(512), data: z.string().min(1).max(70_000_000) }).parse(input);
+    const pngPrefix = 'data:image/png;base64,';
+    if (format === 'png' && !data.startsWith(pngPrefix)) throw Error('图片格式无效');
+    const baseName = name.replace(/[\\/:*?"<>|]/g, '_') || 'canvas';
+    const target = await dialog.showSaveDialog(window, { defaultPath: baseName + '.' + format, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
+    if (target.canceled || !target.filePath) return false;
+    await writeFile(target.filePath, format === 'png' ? Buffer.from(data.slice(pngPrefix.length), 'base64') : data);
+    return true;
+  });
   ipcMain.handle('editing:copy-graphic', async (_event, input: unknown) => {
     const { png, svg } = z.object({ png: z.string().max(70_000_000), svg: z.string().max(70_000_000).optional() }).parse(input);
     if (!png.startsWith('data:image/png;base64,')) throw Error('图片格式无效');
@@ -126,7 +141,7 @@ else app.whenReady().then(() => {
     if (selection.canceled || !selection.filePaths[0]) return { projectsRoot: root };
     const selected = realpathSync(selection.filePaths[0]);
     if (!statSync(selected).isDirectory()) throw Error('项目位置必须是文件夹');
-    if (!e2eRoot && !smoke) saveSettings(settingsFile, { projectsRoot: selected, imageCompression });
+    if (!e2eRoot && !smoke) saveSettings(settingsFile, { projectsRoot: selected });
     root = selected;
     return { projectsRoot: root };
   });
@@ -169,12 +184,15 @@ else app.whenReady().then(() => {
   });
   ipcMain.handle('projects:list', () => call({ method: 'list', root }));
   ipcMain.handle('notes:export', async (event, input: unknown) => {
-    if (event.sender !== window.webContents || !projectFolder) throw Error('请先打开项目');
-    const { name, markdown } = z.object({ name: z.string().max(255), markdown: z.string().max(10_000_000) }).parse(input);
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !projectFolder) throw Error('请先打开项目');
+    const project = projectFolder;
+    const { name, markdown, format, assetPaths } = z.object({ name: z.string().max(255), markdown: z.string().max(10_000_000), format: z.enum(['md', 'zip']), assetPaths: z.array(z.string().max(4096)).max(10000) }).parse(input);
+    const filename = name.replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/g, '') || '笔记';
     // 只允许写入用户通过系统对话框选择的位置，渲染器不能传入任意路径。
-    const target = await dialog.showSaveDialog(window, { title: '导出 Markdown', defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_') || 'note'}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] });
+    const target = await dialog.showSaveDialog(window, { title: '导出 Markdown', defaultPath: filename + '.' + format, filters: [{ name: format === 'zip' ? 'Markdown 与附件' : 'Markdown', extensions: [format] }] });
     if (target.canceled || !target.filePath) return false;
-    await writeFile(target.filePath, markdown, 'utf8');
+    if (format === 'zip') await writeProjectArchive(project, target.filePath, [{ name: filename + '.md', content: markdown }], assetPaths);
+    else await writeFile(target.filePath, markdown, 'utf8');
     return true;
   });
   ipcMain.handle('projects:create', async (_event, name: unknown) => {
@@ -183,7 +201,7 @@ else app.whenReady().then(() => {
   ipcMain.handle('projects:open', async (_event, folder: unknown) => {
     const selected = z.string().parse(folder);
     if (path.dirname(selected) !== root) throw Error('项目位置无效');
-    const document = await call({ method: 'open', folder: selected }); projectFolder = selected; return document;
+    const document = await openDesktopProject(selected); projectFolder = selected; return document;
   });
   // 首页只允许操作当前项目根目录直属的项目，避免渲染端传入任意路径。
   const managedProjectFolder = (folder: unknown, allowMissing = false) => {
@@ -220,7 +238,7 @@ else app.whenReady().then(() => {
     const selected = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
     if (selected.canceled || !selected.filePaths[0]) return null;
     const folder = path.resolve(selected.filePaths[0]);
-    const document = await call({ method: 'open', folder });
+    const document = await openDesktopProject(folder);
     projectFolder = folder;
     return { folder, document };
   });
@@ -232,7 +250,7 @@ else app.whenReady().then(() => {
   const importPaths = async (sources: string[]) => {
     if (!projectFolder) throw Error('未打开项目');
     const folder = projectFolder;
-    const results = await Promise.allSettled(sources.map(source => call({ method: 'import', folder, source, imageCompression })));
+    const results = await Promise.allSettled(sources.map(source => call({ method: 'import', folder, source })));
     return {
       assets: results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
       errors: results.flatMap((result, index) => result.status === 'rejected' ? [{ name: path.basename(sources[index]), message: String(result.reason instanceof Error ? result.reason.message : result.reason) }] : [])
@@ -245,7 +263,7 @@ else app.whenReady().then(() => {
   ipcMain.handle('assets:paste-image', (event, input: unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !projectFolder) throw Error('无效的导入来源');
     const data = z.object({ name: z.string().max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.length > 0 && bytes.length <= 50 * 1024 * 1024) }).parse(input);
-    return call({ method: 'importImage', folder: projectFolder, ...data, imageCompression });
+    return call({ method: 'importImage', folder: projectFolder, ...data });
   });
   ipcMain.handle('assets:import', async () => {
     const selected = await dialog.showOpenDialog(window, { properties: ['openFile', 'multiSelections'] });
@@ -276,7 +294,7 @@ else app.whenReady().then(() => {
     const expectedKind = z.enum(['video', 'audio', 'image', 'text']).parse(kind);
     const selected = await dialog.showOpenDialog(window, { properties: ['openFile'] });
     if (selected.canceled || !selected.filePaths[0]) return null;
-    return call({ method: 'relink', folder: projectFolder, source: selected.filePaths[0], expectedKind, imageCompression });
+    return call({ method: 'relink', folder: projectFolder, source: selected.filePaths[0], expectedKind });
   });
   ipcMain.handle('assets:create-text', (_event, input: unknown) => {
     if (!projectFolder) throw Error('未打开项目');
@@ -347,8 +365,7 @@ else app.whenReady().then(() => {
           const value = await predicate(); if (value) return value;
           await new Promise(resolve => setTimeout(resolve, 50));
         } throw Error('界面等待超时：' + String(predicate).slice(0, 180)); };
-        document.querySelector('.plus').click();
-        (await until(() => document.querySelector('.home-menu button'))).click();
+        (await until(() => document.querySelector('.home-new-project'))).click();
         const projectName = await until(() => document.querySelector('#project-name'));
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
         setter.call(projectName, name);

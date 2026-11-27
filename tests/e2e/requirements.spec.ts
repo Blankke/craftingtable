@@ -1,19 +1,50 @@
 // 用法：npm.cmd run test:e2e -- tests/e2e/requirements.spec.ts。
 // 通过真实 Electron、preload 与项目文件验证阅读批注、剪贴板、拖入和连续数值编辑。
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import type { ProjectDocument } from '../../src/core/document';
 
 async function createProject(page: Page, name: string) {
-  await page.locator('.plus').click();
   await page.getByRole('button', { name: '新建项目', exact: true }).click();
   await page.getByLabel('项目名称').fill(name);
   await page.getByRole('button', { name: '创建项目', exact: true }).click();
   await expect(page.locator('.canvas')).toBeVisible();
 }
+
+test('同名笔记可选择目标，改名后链接和反链仍可打开', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-wikilink-'));
+  const env: Record<string, string> = { ...process.env, WORKBENCH_E2E_ROOT: root }; delete env.ELECTRON_RUN_AS_NODE;
+  const app = await _electron.launch({ executablePath: createRequire(import.meta.url)('electron'), args: ['.'], env });
+  try {
+    const page = await app.firstWindow();
+    await createProject(page, '链接验收');
+    await page.locator('.mode-switch-btn').filter({ hasText: '笔记' }).click();
+    const body = page.locator('.note-tiptap .ProseMirror'), title = page.getByRole('textbox', { name: '笔记名称' });
+    for (const text of ['第一段访谈', '第二段访谈']) {
+      await title.fill('采访'); await body.fill(text);
+      await page.getByRole('complementary', { name: '笔记导航' }).getByRole('button', { name: '新建笔记', exact: true }).click();
+    }
+    await title.fill('报告'); await body.fill('参见 [[采访|来源]]');
+    await page.getByLabel('渲染模式', { exact: true }).click();
+    await page.getByRole('button', { name: '来源 ▾' }).click();
+    const dialog = page.getByRole('dialog', { name: '选择同名笔记' });
+    await dialog.getByRole('combobox').selectOption({ label: '采访 · 第二段访谈' });
+    await dialog.getByRole('button', { name: '应用' }).click();
+    await expect(body).toContainText('第二段访谈');
+    await title.fill('新采访');
+    await page.getByRole('tab', { name: '反链' }).click();
+    await page.getByRole('navigation', { name: '引用这篇笔记' }).getByRole('button', { name: '报告' }).click();
+    await page.getByLabel('渲染模式', { exact: true }).click();
+    await page.getByRole('button', { name: '来源', exact: true }).click();
+    await expect(title).toHaveValue('新采访');
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('阅读批注、Markdown 导出与无路径剪贴板图片', async () => {
   test.setTimeout(90_000);

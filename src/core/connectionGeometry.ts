@@ -1,5 +1,6 @@
 // 用法：connectionAnchorAt 命中端点；connectionPoints 共用绘制/框选几何；translatedSelection 生成一次移动的预览。
-import { DEFAULT_CONNECTION_PORTS, mediaWidth, objectMemberIds, resolveAnchor, type Anchor, type ProjectDocument } from './document';
+import { buildAnchorIndex, DEFAULT_CONNECTION_PORTS, mediaWidth, objectMemberIds, resolveAnchor, type Anchor, type AnchorSource, type ProjectDocument } from './document';
+import { orthogonalRoute } from './orthogonalRoute';
 type Point = { x: number; y: number };
 type Connection = ProjectDocument['connections'][number];
 
@@ -28,17 +29,16 @@ export function connectionAnchorAt(document: ProjectDocument, point: Point, atta
   return nearest ?? inside ?? { kind: 'free', point };
 }
 
-export function connectionPoints(document: ProjectDocument, connection: Connection): number[] {
+export function connectionPoints(document: AnchorSource, connection: Connection): number[] {
   const start = resolveAnchor(document, connection.from), end = resolveAnchor(document, connection.to);
   const from = resolveAnchor(document, connection.from, end ?? undefined), to = resolveAnchor(document, connection.to, start ?? undefined);
   if (!from || !to) return [];
-  return connection.routing === 'elbow' ? [from.x, from.y, to.x, from.y, to.x, to.y]
+  return connection.routing === 'elbow' ? orthogonalRoute(document, connection, from, to)
     : connection.routing === 'curve' ? [from.x, from.y, from.x + (to.x - from.x) * .45, from.y, to.x - (to.x - from.x) * .45, to.y, to.x, to.y]
     : [from.x, from.y, to.x, to.y];
 }
 
-export function connectionIntersectsRect(document: ProjectDocument, connection: Connection, rect: { left: number; top: number; right: number; bottom: number }): boolean {
-  const points = connectionPoints(document, connection);
+export function connectionIntersectsRect(document: AnchorSource, connection: Connection, rect: { left: number; top: number; right: number; bottom: number }, points = connectionPoints(document, connection)): boolean {
   if (!points.length) return false;
   const polyline: Point[] = [];
   if (connection.routing === 'curve') {
@@ -64,15 +64,16 @@ export function connectionIntersectsRect(document: ProjectDocument, connection: 
 export function translatedSelection(document: ProjectDocument, ids: string[], connectionIds: string[], delta: Point): ProjectDocument {
   const selected = new Set(ids), selectedConnections = new Set(connectionIds);
   const moving = new Set(document.objects.filter(object => selected.has(object.id) && !object.locked).flatMap(objectMemberIds));
-  const follows = (anchor: Anchor) => anchor.kind === 'object' ? moving.has(anchor.objectId) : anchor.kind === 'time' && document.markers.some(marker => marker.id === anchor.markerId && moving.has(marker.mediaId));
+  const anchors = selectedConnections.size ? buildAnchorIndex(document.objects, document.markers) : undefined;
+  const follows = (anchor: Anchor) => anchor.kind === 'object' ? moving.has(anchor.objectId) : anchor.kind === 'time' && moving.has(anchors?.marks.get(anchor.markerId)?.mediaId ?? '');
   return { ...document,
     objects: document.objects.map(object => moving.has(object.id) ? { ...object, x: object.x + delta.x, y: object.y + delta.y, ...(object.kind === 'stroke' ? { points: object.points.map(p => ({ x: p.x + delta.x, y: p.y + delta.y })) } : {}) } : object),
     connections: document.connections.map(connection => {
       if (!selectedConnections.has(connection.id)) return connection;
-      const points = connectionPoints(document, connection);
+      const points = connectionPoints(anchors!, connection);
       if (!points.length) return connection;
       const shift = (anchor: Anchor, x: number, y: number): Anchor => follows(anchor) ? anchor : { kind: 'free', point: { x: x + delta.x, y: y + delta.y } };
-      return { ...connection, from: shift(connection.from, points[0], points[1]), to: shift(connection.to, points.at(-2)!, points.at(-1)!) };
+      return { ...connection, from: shift(connection.from, points[0], points[1]), to: shift(connection.to, points.at(-2)!, points.at(-1)!), ...(connection.waypoints && { waypoints: connection.waypoints.map(point => ({x:point.x+delta.x,y:point.y+delta.y})) }) };
     })
   };
 }

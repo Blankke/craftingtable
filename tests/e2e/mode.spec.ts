@@ -16,11 +16,10 @@ test('开屏 Hello World、笔记/画布来回切换与分栏', async () => {
     app = await _electron.launch({ executablePath: electronExecutable, args: electronArgs, env });
     const page = await app.firstWindow();
     // 开屏以本地 Indie Flower 72px 路径描绘 Hello World。
-    await expect(page.locator('.splash path')).toBeVisible();
+    await expect(page.locator('.splash-svg')).toBeVisible();
     // 开屏覆盖层可由一次点击立即跳过，后续进入项目不应再出现。
     await page.mouse.click(12, 12);
     await expect(page.locator('.splash')).toHaveCount(0);
-    await page.locator('.plus').click();
     await page.getByRole('button', { name: '新建项目' }).click();
     await page.getByLabel('项目名称').fill('模式验收');
     await page.getByRole('button', { name: '创建项目' }).click();
@@ -108,7 +107,6 @@ test('颜色弹层、图形轮廓与箭头头部预览', async () => {
     const env: Record<string, string> = { ...process.env, WORKBENCH_E2E_ROOT: root }; delete env.ELECTRON_RUN_AS_NODE;
     app = await _electron.launch({ executablePath: electronExecutable, args: electronArgs, env });
     const page = await app.firstWindow();
-    await page.locator('.plus').click();
     await page.getByRole('button', { name: '新建项目' }).click();
     await page.getByLabel('项目名称').fill('颜色验收');
     await page.getByRole('button', { name: '创建项目' }).click();

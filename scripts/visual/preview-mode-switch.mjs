@@ -20,7 +20,6 @@ try {
   const page = await app.firstWindow();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.locator('.plus').click();
   await page.getByRole('button', { name: '新建项目', exact: true }).click();
   await page.getByLabel('项目名称').fill('城市声音 · 影像策划');
   await page.getByRole('button', { name: '创建项目', exact: true }).click();

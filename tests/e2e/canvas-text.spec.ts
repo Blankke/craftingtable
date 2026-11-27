@@ -39,7 +39,7 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
       const env: Record<string, string> = { ...process.env, WORKBENCH_E2E_ROOT: root }; delete env.ELECTRON_RUN_AS_NODE;
       // 打包程序与开发程序运行同一组真实操作，确保上传产物包含文字编辑修复。
       const packagedExecutable = process.env.WORKBENCH_TEST_EXECUTABLE;
-      app = await _electron.launch({ executablePath: packagedExecutable ? path.resolve(packagedExecutable) : createRequire(import.meta.url)('electron'), args: [`--force-device-scale-factor=${scale}`, ...(packagedExecutable ? [] : ['.'])], env });
+      app = await _electron.launch({ executablePath: packagedExecutable ? path.resolve(packagedExecutable) : createRequire(import.meta.url)('electron'), args: [`--force-device-scale-factor=${scale}`, ...(packagedExecutable ? [] : [process.env.WORKBENCH_TEST_APP_DIR || '.'])], env });
       await app.evaluate(({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0];
         window.setSize(1440, 960);
@@ -56,12 +56,19 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
       const canvas = (await page.locator('.canvas').boundingBox())!;
       const input = page.getByLabel('编辑画布文字', { exact: true });
       const done = page.getByRole('button', { name: '完成文字编辑', exact: true });
-      const doubleClick = async (object: CanvasObject) => {
+      const doubleClick = async (object: CanvasObject, systemTiming = false) => {
         await expect(page.locator('.konvajs-content')).toBeVisible();
         // 重新打开项目后，等待 Konva 首帧及命中图绘制完成再发送坐标事件。
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         const camera = (await saved()).camera;
-        await page.mouse.dblclick(canvas.x + camera.x + (object.x + object.width / 2) * camera.scale, canvas.y + camera.y + (object.y + object.height / 2) * camera.scale);
+        const x = canvas.x + camera.x + (object.x + object.width / 2) * camera.scale;
+        const y = canvas.y + camera.y + (object.y + object.height / 2) * camera.scale;
+        if (systemTiming) {
+          // 模拟系统已认定的双击，间隔超过 Konva 固定的 400ms，允许手指在同一对象内略微移动。
+          await page.mouse.click(x, y);
+          await page.waitForTimeout(460);
+          await page.mouse.move(x + 1, y); await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+        } else await page.mouse.dblclick(x, y);
       };
       // 批注通过实际连接柄拖出，先完成首次输入，再复现第二次双击无法编辑的用户路径。
       await page.mouse.click(canvas.x + 120, canvas.y + 315);
@@ -79,12 +86,12 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
       const expectedTexts = new Map<string, string>();
       for (const [index, object] of [text, shape, annotation].entries()) {
         const original = await savedText(object.id);
-        await doubleClick(object);
-        await expect(page.getByLabel('旋转（°）', { exact: true })).toBeVisible();
+        await doubleClick(object, index < 2);
         await page.screenshot({ path: testInfo.outputPath(`double-click-${object.kind}-${index}.png`), animations: 'disabled' });
         // 软断言在修复前收集三类对象的独立失败证据，仍将本用例标为失败。
         await expect.soft(input).toBeFocused({ timeout: 1500 });
         if (!await input.isVisible()) continue;
+        await expect(page.getByLabel('旋转（°）', { exact: true })).toBeVisible();
         await expect(input).toHaveText(original ?? '');
         const revision = (await saved()).revision;
         const content = `${['文字提纲', '形状说明', '声音批注'][index]}：收录现场声音\n保留第二行`;
@@ -129,6 +136,14 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
         await doubleClick(final.objects.find(item => item.id === id)!);
         await expect(input).toBeFocused(); await expect(input).toContainText('补充内容'); await input.press('Escape');
       }
+      // 文字工具点已有对象应直接编辑同一个 ID，避免新建空白文本盖住原内容。
+      await page.locator('.canvas-basic-tools').getByRole('button', { name: '文字', exact: true }).click();
+      await page.mouse.click(canvas.x + text.x + 30, canvas.y + text.y + 20);
+      await expect(input).toBeFocused();
+      await expect(input).toContainText('补充内容');
+      await input.fill('继续编辑原来的拍摄提纲'); await input.press('Control+Enter');
+      await expect.poll(() => savedText(text.id)).toBe('继续编辑原来的拍摄提纲');
+      expect((await saved()).objects).toHaveLength(4);
       expect(errors).toEqual([]);
     } finally {
       await app?.context().tracing.stop(testInfo.status !== testInfo.expectedStatus ? { path: testInfo.outputPath('desktop-trace.zip') } : undefined);

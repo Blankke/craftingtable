@@ -12,7 +12,7 @@ await mkdir(output, { recursive: true });
 for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-image-preview-')), folder = path.join(root, 'projects', 'preview');
   await mkdir(path.join(folder, 'assets'), { recursive: true });
-  const doc = { schemaVersion: 5, id: crypto.randomUUID(), name: '图片存储验收', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
+  const doc = { schemaVersion: 6, id: crypto.randomUUID(), name: '图片存储验收', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
   const images = [];
   for (const [i, source] of ['tests/fixtures/sample.jpg', 'build/source/Crafting_Table_JE4_BE3.png', 'tests/fixtures/sample.png'].entries()) {
     const name = `${i}${path.extname(source)}`, assetId = crypto.randomUUID();
@@ -40,13 +40,6 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
     await capture('canvas');
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await capture('settings');
-    if (!baseline) {
-      const compression = page.getByLabel('图片压缩', { exact: true });
-      await expect(compression).toHaveValue('lossy');
-      await compression.focus(); await page.keyboard.press('End');
-      await expect(compression).toHaveValue('lossless'); await capture('settings-lossless');
-      await compression.focus(); await page.keyboard.press('Home'); await expect(compression).toHaveValue('lossy');
-    }
     await page.getByRole('button', { name: '关闭设置', exact: true }).click();
     const box = await page.locator('.canvas').boundingBox();
     await page.mouse.dblclick(box.x + 180, box.y + 420);

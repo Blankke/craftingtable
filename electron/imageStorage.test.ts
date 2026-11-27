@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { newDocument } from '../src/core/document';
@@ -18,29 +18,14 @@ async function fixture() {
   await execute(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1024x768,format=rgba', '-frames:v', '1', '-y', source], { windowsHide: true });
   return { root, assets, source };
 }
-it('只保存更小且 RGBA 像素一致的无损 WebP，重复导入独立编号', async () => {
-  const { assets, source } = await fixture();
-  const name = await storeImage(source, assets, 'image.png', 'lossless');
-  expect(name).toBe('图片-001.webp');
-  expect((await stat(path.join(assets, name))).size).toBeLessThan((await stat(source)).size);
-  const digest = async (file: string) => (await execute(ffmpeg, ['-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'setsar=1', '-pix_fmt', 'rgba', '-f', 'framemd5', '-'])).stdout;
-  expect(await digest(source)).toBe(await digest(path.join(assets, name)));
-  expect(await storeImage(source, assets, 'image.png', 'lossless')).toBe('图片-002.webp');
-});
-it('默认有损 AVIF 保持尺寸并明显减少体积，透明图片使用 alpha 不变的 WebP', async () => {
+it('原始 PNG 直接入库，多次并发导入独立编号，并逐字节保留透明图', async () => {
   const { root, assets, source } = await fixture();
-  const avif = await storeImage(source, assets, '照片.png');
-  expect(avif).toBe('照片-001.avif');
-  expect((await stat(path.join(assets, avif))).size).toBeLessThan((await stat(source)).size);
-  const probe = ffmpeg.replace(/ffmpeg(\.exe)?$/, 'ffprobe$1');
-  const metadata = JSON.parse((await execute(probe, ['-v', 'error', '-show_entries', 'stream=width,height,pix_fmt,color_space,color_transfer,color_primaries', '-of', 'json', path.join(assets, avif)])).stdout).streams[0];
-  expect(metadata).toEqual({ width: 1024, height: 768, pix_fmt: 'yuv444p10le', color_space: 'bt709', color_transfer: 'iec61966-2-1', color_primaries: 'bt709' });
-  const transparent = path.join(root, 'transparent.png');
-  await execute(ffmpeg, ['-v', 'error', '-i', source, '-vf', 'colorchannelmixer=aa=0.5', '-frames:v', '1', '-y', transparent], { windowsHide: true });
-  const webp = await storeImage(transparent, assets, '透明.png');
-  expect(webp.endsWith('.webp')).toBe(true);
-  const alpha = async (file: string) => (await execute(ffmpeg, ['-v', 'error', '-i', file, '-vf', 'format=rgba,alphaextract', '-frames:v', '1', '-f', 'md5', '-'])).stdout;
-  expect(await alpha(path.join(assets, webp))).toBe(await alpha(transparent));
+  const input = path.join(root, 'transparent.png');
+  await execute(ffmpeg, ['-v', 'error', '-i', source, '-vf', 'colorchannelmixer=aa=0.5', '-frames:v', '1', '-y', input], { windowsHide: true });
+  const names = await Promise.all([storeImage(input, assets, 'image.png'), storeImage(input, assets, 'image.png')]);
+  expect(names.sort()).toEqual(['图片-001.png', '图片-002.png']);
+  const original = await readFile(input);
+  for (const name of names) expect((await readFile(path.join(assets, name))).equals(original)).toBe(true);
 });
 it('预览按档位缩小，不放大小图，同一请求复用文件且拒绝任意档位', async () => {
   const { root, source } = await fixture();
@@ -75,15 +60,32 @@ it('整理同步主文档与全部恢复引用，移除替换的原件，重复�
   doc.assets.push({ id: assetId, name: 'source.png', path: 'assets/source.png', kind: 'image', status: 'ready' });
   doc.objects.push({ id: crypto.randomUUID(), kind: 'image', assetId, x: 1, y: 2, width: 200, height: 150, groupId: null, crop: { x: .1, y: .2, width: .7, height: .6 } });
   for (const relative of ['project.json', 'recovery/latest.json']) await writeFile(path.join(root, relative), JSON.stringify(doc));
+  const digest = async (file: string) => (await execute(ffmpeg, ['-v', 'error', '-i', file, '-pix_fmt', 'rgba', '-f', 'md5', '-'])).stdout;
+  const originalDigest = await digest(source);
   const result = await optimizeProjectImages(root);
   expect(result.count).toBe(1); expect(result.after).toBeLessThan(result.before);
   const current = JSON.parse(await readFile(path.join(root, 'project.json'), 'utf8'));
   expect(current.objects).toEqual(doc.objects); expect(current.assets[0].id).toBe(assetId);
-  expect(current.assets[0].path).toBe('assets/source-001.avif');
+  expect(current.assets[0].path).toBe('assets/source-001.webp');
   expect(JSON.parse(await readFile(path.join(root, 'recovery/latest.json'), 'utf8')).assets).toEqual(current.assets);
-  expect(await readdir(assets)).toEqual(['source-001.avif']);
+  expect(await readdir(assets)).toEqual(['source-001.webp']);
+  expect(await digest(path.join(assets, 'source-001.webp'))).toBe(originalDigest);
   expect((await optimizeProjectImages(root)).count).toBe(0);
   expect(await finishImageOptimization(root)).toBeNull();
+});
+it('离线整理保留历史 AVIF 与 JPEG 的文件、路径和恢复引用', async () => {
+  const {root, assets, source} = await fixture(), doc = newDocument('历史照片');
+  const jpg = path.join(assets, 'old.jpg'), avif = path.join(assets, 'old.avif');
+  await copyFile('tests/fixtures/sample.jpg', jpg);
+  await execute(ffmpeg, ['-v','error','-i',source,'-vf','scale=96:72','-frames:v','1','-c:v','libaom-av1','-cpu-used','8','-y',avif], {windowsHide:true});
+  const originals = [await readFile(jpg), await readFile(avif)];
+  for (const name of ['old.jpg','old.avif']) doc.assets.push({id:crypto.randomUUID(),name,path:'assets/'+name,kind:'image',status:'ready'});
+  for (const name of ['project.json','recovery/latest.json']) await writeFile(path.join(root,name), JSON.stringify(doc));
+  expect((await optimizeProjectImages(root)).count).toBe(0);
+  expect((await readFile(jpg)).equals(originals[0])).toBe(true);
+  expect((await readFile(avif)).equals(originals[1])).toBe(true);
+  expect(JSON.parse(await readFile(path.join(root,'project.json'),'utf8'))).toEqual(doc);
+  expect(JSON.parse(await readFile(path.join(root,'recovery/latest.json'),'utf8'))).toEqual(doc);
 });
 it('事务日志可重复恢复，并在写盘前拒绝越界路径', async () => {
   const { root } = await fixture(), doc = newDocument('恢复测试');

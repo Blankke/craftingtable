@@ -40,7 +40,6 @@ describe('图片叠放', () => {
   it('复制重建内部身份，删除清理连接，收起状态保护素材引用', () => {
     const { editor, images } = fixture();
     const id = editor.stackImages(images.map(image => image.id));
-    expect(() => editor.removeAsset(images[1].assetId)).toThrow('素材仍被画布对象引用');
     const [copyId] = editor.duplicateObjects([id]);
     const original = editor.document.objects[0], copy = editor.document.objects[1];
     if (original.kind !== 'imageStack' || copy.kind !== 'imageStack') throw Error('叠图丢失');
@@ -48,7 +47,9 @@ describe('图片叠放', () => {
     expect(copy.images.map(image => image.caption)).toEqual(original.images.map(image => image.caption));
     expect(editor.document.connections).toHaveLength(2);
     editor.deleteObjects([id]); expect(editor.document.objects[0].id).toBe(copyId); expect(editor.document.connections).toHaveLength(1);
+    expect(editor.document.assets).toHaveLength(3);
     editor.deleteObjects([copyId]); expect(editor.document.connections).toHaveLength(0);
+    expect(editor.document.assets).toHaveLength(0);
   });
   it('叠图可继续合并单图，一次撤销恢复原容器，拆开保留变换和备注', () => {
     const { editor, images } = fixture();
@@ -123,5 +124,55 @@ describe('图片叠放', () => {
     expect(editor.document).toBe(locked);
     editor.undo(); expect(editor.document.objects[0].locked).toBeUndefined();
   });
-
+  it('踢出封面保留世界坐标、裁剪、备注和挂线，一次撤销或重做', () => {
+    const { editor, images } = fixture();
+    editor.execute(draft => { draft.objects[1].width = 310; draft.objects[1].height = 88; });
+    const id = editor.stackImages(images.map(image => image.id));
+    editor.execute(draft => { const stack = draft.objects[0]; stack.width *= 1.7; stack.height *= .8; stack.rotation = 37; });
+    const before = editor.document, reference = new Editor(before);
+    reference.unstackImages(id);
+    editor.removeStackImage(id, images[0].id, 'detach');
+    const after = editor.document;
+    expect(after.objects.map(object => object.id)).toEqual([id, images[0].id]);
+    expect(after.connections).toEqual(before.connections);
+    expect(after.assets).toEqual(before.assets);
+    editor.undo(); expect(editor.document.objects).toEqual(before.objects);
+    editor.redo(); expect(editor.document.objects).toEqual(after.objects);
+    editor.unstackImages(id);
+    for (const actual of editor.document.objects) {
+      const expected = reference.document.objects.find(image => image.id === actual.id)!;
+      for (const key of ['x', 'y', 'width', 'height', 'rotation'] as const) expect(actual[key]).toBeCloseTo(expected[key]!);
+      if (expected.kind !== 'image') throw Error('参考照片缺失');
+      expect(actual).toMatchObject({ assetId: expected.assetId, caption: expected.caption, crop: expected.crop, groupId: expected.groupId });
+    }
+  });
+  it.each(['detach', 'delete'] as const)('只剩一张时 %s 还原单图并承接容器连线', action => {
+    const { editor, images } = fixture();
+    const id = editor.stackImages(images.slice(0, 2).map(image => image.id));
+    editor.execute(draft => { draft.connections.push({ id: crypto.randomUUID(), from: { kind: 'object', objectId: id }, to: { kind: 'object', objectId: images[2].id }, routing: 'straight' }); });
+    const before = editor.document;
+    editor.removeStackImage(id, images[1].id, action);
+    const after = editor.document;
+    expect(after.objects.every(object => object.kind === 'image')).toBe(true);
+    expect(after.objects.some(object => object.id === images[1].id)).toBe(action === 'detach');
+    expect(after.assets.some(asset => asset.id === images[1].assetId)).toBe(action === 'detach');
+    expect(after.connections.at(-1)?.from).toEqual({ kind: 'object', objectId: images[0].id });
+    expect(after.connections).toHaveLength(action === 'detach' ? 2 : 1);
+    editor.undo(); expect(editor.document).toMatchObject({ objects: before.objects, assets: before.assets, connections: before.connections });
+    editor.redo(); expect(editor.document).toMatchObject({ objects: after.objects, assets: after.assets, connections: after.connections });
+  });
+  it('删除封面仍保留其他图片引用的素材，锁定或无效身份不写入历史', () => {
+    const { editor, images } = fixture();
+    const id = editor.stackImages(images.map(image => image.id));
+    editor.execute(draft => { draft.objects.push({ ...images[0], id: crypto.randomUUID(), y: 500 }); });
+    const before = editor.document;
+    editor.removeStackImage(id, 'missing', 'detach'); expect(editor.document).toBe(before);
+    editor.removeStackImage(id, images[0].id, 'delete');
+    expect(editor.document.assets).toEqual(before.assets);
+    expect(editor.document.connections).toHaveLength(0);
+    editor.execute(draft => { draft.objects[0].locked = true; });
+    const locked = editor.document;
+    for (const action of ['detach', 'delete'] as const) editor.removeStackImage(id, images[1].id, action);
+    expect(editor.document).toBe(locked);
+  });
 });

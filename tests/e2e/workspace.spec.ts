@@ -13,7 +13,7 @@ test('拖放、图片比例和标记笔记形成可撤销的操作', async () =>
     const env: Record<string, string> = { ...process.env, WORKBENCH_E2E_ROOT: root }; delete env.ELECTRON_RUN_AS_NODE;
     app = await _electron.launch({ executablePath: createRequire(import.meta.url)('electron'), args: ['.'], env });
     const page = await app.firstWindow(); const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
-    await page.locator('.plus').click(); await page.getByRole('button', { name: '新建项目', exact: true }).click();
+    await page.getByRole('button', { name: '新建项目', exact: true }).click();
     await page.getByLabel('项目名称').fill('交互验收'); await page.getByRole('button', { name: '创建项目', exact: true }).click();
     await expect(page.locator('.canvas')).toBeVisible();
     const folder = path.join(root, 'projects', (await readdir(path.join(root, 'projects')))[0]);

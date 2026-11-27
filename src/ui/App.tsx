@@ -1,12 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Pin } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { FolderOpen, Pin, Plus } from 'lucide-react';
 import { Editor } from '../core/editor';
 import { CANVAS_TEXT_WIDTH, canvasTextFromMarkdown, canvasTextPlainText, emptyCanvasText } from '../core/canvasText';
-import { fitCanvasText } from './canvas/canvasTextLayout';
+import { fitCanvasText, fitInitialCanvasText } from './canvas/canvasTextLayout';
 import { canvasShortcut, withDefaultStyle } from './canvas/canvasCommands';
 import { CANVAS_CLIPBOARD_MIME, copyCanvasSelection, pasteCanvasSelection } from '../core/canvasClipboard';
+import { canvasClipboardHtml } from '../core/canvasClipboardManifest';
 import { PROJECT_SCHEMA_VERSION, newDocument, objectAssetIds, type CanvasObject, type ProjectDocument } from '../core/document';
-import { noteAssetIds } from '../core/note';
+import { lockedObjectAssets, referencedNoteAssets } from '../core/assetReferences';
 import { MediaControls } from './media/MediaControls';
 import { Autosave } from '../core/autosave';
 import { CanvasStage, type Tool } from './canvas/CanvasStage';
@@ -19,6 +20,9 @@ import { WorkspaceDock } from './workspace/WorkspaceDock';
 import { WorkspaceModeSwitch, type WorkspaceMode } from './workspace/WorkspaceModeSwitch';
 import { shapeKinds } from '../core/document';
 import { shapeLabels } from '../core/appearance';
+import { ProjectSearch } from './workspace/ProjectSearch';
+import type { SearchHit } from '../core/projectSearch';
+import { mediaWidth } from '../core/document';
 import { mediaSource } from './media/mediaSource';
 import { AssetLibrary } from './media/AssetLibrary';
 import { MediaTaskList } from './media/MediaTaskList';
@@ -35,11 +39,11 @@ import { ThemePicker } from './theme/ThemePicker';
 import { ThemeToggle } from './theme/ThemeToggle';
 import { WorkbenchIcon } from './shared/WorkbenchIcon';
 import { NotesWorkspace } from './notes/NotesWorkspace';
-import { shapeGroups } from '../core/shapeGeometry';
+import { ShapeLibrary } from './canvas/ShapeLibrary';
 import { useSplashStore } from './home/splashStore';
 // main.tsx 在挂载前确认 preload 已就绪；渲染端只使用桌面 IPC。
 const api = window.workbench!;
-const createCanvasEditor = (document: ProjectDocument) => new Editor(document, fitCanvasText, withDefaultStyle);
+const createCanvasEditor = (document: ProjectDocument) => new Editor(document, fitCanvasText, withDefaultStyle, fitInitialCanvasText);
 function useEditor(editor: Editor): ProjectDocument { return useSyncExternalStore(editor.subscribe, () => editor.document); }
 
 export function App() {
@@ -70,7 +74,6 @@ export function App() {
       deletingProjects.current.delete(project.folder);
     }
   }
-  const [homeMenu, setHomeMenu] = useState(false);
   const [creating, setCreating] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [creatingPending, setCreatingPending] = useState(false);
@@ -96,17 +99,38 @@ export function App() {
   const setSelected = useInteractionStore(state => state.setSelected);
   const resetInteraction = useInteractionStore(state => state.reset);
   const dismissSplash = useSplashStore(state => state.dismiss);
-  const [saveState, setSaveState] = useState('已保存');
+  const [saveState, setSaveState] = useState<'已保存' | '未保存' | '保存失败' | '已载入恢复快照，请保存'>('已保存');
   const [themeOpen, setThemeOpen] = useState(false);
   const [inspectorRequested, setInspectorRequested] = useState(0);
   const [inspectorTab, setInspectorTab] = useState('样式');
-  const [shapeSearch, setShapeSearch] = useState('');
-  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [noteId, setNoteId] = useState<string | null>(null);
   const [readingNoteId, setReadingNoteId] = useState<string | null>(null);
   const [openNoteIds, setOpenNoteIds] = useState<string[]>([]);
   // 工作台模式由 App 显式持有，不再用 noteId !== null 隐式判断；模式不写入项目数据。
   const [libraryRequested, setLibraryRequested] = useState(0);
+  const [searchTarget, setSearchTarget] = useState<SearchHit | null>(null);
+  function visitSearchHit(hit: SearchHit) {
+    setSearchTarget(hit);
+    if (hit.kind === 'note') { openNote(hit.id); return; }
+    setMode('canvas');
+    if (hit.kind === 'asset') { setSelected([]); setLibraryRequested(value => value + 1); return; }
+    const marker = hit.kind === 'marker' ? editor.document.markers.find(item => item.id === hit.id) : undefined;
+    const object = editor.document.objects.find(item => item.id === (marker?.mediaId ?? hit.id));
+    if (!object) return;
+    setSelected([object.id]);
+    let x = object.x + (object.kind === 'media' ? mediaWidth(object) : object.width) / 2;
+    if (marker && object.kind === 'media') {
+      x = object.x + (marker.timeUs - object.inUs) / 1e6 * object.pixelsPerSecond;
+      setPlayback({ mediaId: object.id, timeUs: marker.timeUs, play: false });
+      useInteractionStore.getState().setSelectedMarker(marker.id);
+    }
+    // 先恢复画布面板，再按真实宽高居中，兼容笔记模式发起的搜索。
+    requestAnimationFrame(() => {
+      if (activeEditor.current !== editor) return;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (rect) editor.updateCamera(camera => { camera.x = rect.width / 2 - x * camera.scale; camera.y = rect.height / 2 - (object.y + object.height / 2) * camera.scale; });
+    });
+  }
   const [mode, setMode] = useState<WorkspaceMode>('canvas');
   const playbackMediaId = usePlaybackStore(state => state.playback?.mediaId);
   const setPlayback = usePlaybackStore(state => state.setPlayback);
@@ -124,7 +148,7 @@ export function App() {
   const cancelledDrop = useRef(false);
   const externalDrag = useRef(false);
   const [importing, setImporting] = useState(false);
-  const [viewport, setViewport] = useState({ width: innerWidth - 300, height: innerHeight - 60 });
+  const [viewport, setViewport] = useState(() => ({ width: Math.max(1, innerWidth - 300), height: Math.max(1, innerHeight - 60) }));
   const autosave = useRef<Autosave | null>(null);
   // 首页和打开失败时也要响应关闭请求；没有活动编辑器就没有待保存修改。
   useEffect(() => api.onFlushRequest(async () => {
@@ -138,9 +162,16 @@ export function App() {
   const spacePressed = useRef(false);
   useEffect(() => { void refreshProjects().catch(error => setHomeError(`${t('读取项目失败', 'Could not load projects')}：${String(error)}`)); }, []);
   useEffect(() => {
-    if (!folder || !canvasRef.current) return;
-    const observer = new ResizeObserver(entries => { const box = entries[0].contentRect; setViewport({ width: box.width, height: box.height }); });
-    observer.observe(canvasRef.current); return () => observer.disconnect();
+    const element = canvasRef.current;
+    if (!folder || !element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry || element !== canvasRef.current) return;
+      const { width, height } = entry.contentRect;
+      // 隐藏或移除容器时可能收到零尺寸。保留上次可绘制尺寸，防止 Konva 在重开时拷贝空缓冲区。
+      if (width < 1 || height < 1) return;
+      setViewport(previous => previous.width === width && previous.height === height ? previous : { width, height });
+    });
+    observer.observe(element); return () => observer.disconnect();
   }, [folder, mode]);
   useEffect(() => {
     // 媒体工作区跟随当前选择，防止误操作其他轨道。
@@ -162,10 +193,9 @@ export function App() {
   const selectedObjects = document.objects.filter(item => selected.includes(item.id));
   const selectedConnections = useInteractionStore(state => state.selectedConnections);
   const selectedConnectionObjects = document.connections.filter(item => selectedConnections.includes(item.id));
-  const referencedIds = new Set([
-    ...document.objects.flatMap(objectAssetIds),
-    ...document.notes.flatMap(note => noteAssetIds(note))
-  ]);
+  const noteReferences = useMemo(() => referencedNoteAssets(document.notes, document.assets), [document.notes, document.assets]);
+  const canvasReferences = useMemo(() => new Set(document.objects.flatMap(objectAssetIds)), [document.objects]);
+  const lockedReferences = useMemo(() => lockedObjectAssets(document.objects), [document.objects]);
   const processingAssetIds = new Set(document.objects.flatMap(object => object.kind === 'media' && analysis[object.id]?.processing ? [object.assetId] : []));
   const failedAssetIds = new Set(document.objects.flatMap(object => object.kind === 'media' && analysis[object.id]?.error ? [object.assetId] : []));
   useEffect(() => { setTrimMode(false); }, [playbackMediaId]);
@@ -190,7 +220,7 @@ export function App() {
       await api.saveProject(next.document);
       await refreshProjects();
       resetInteraction(); setPlayback(null); setRecoveredProject(false); setFolder(created); setEditor(next); dismissSplash();
-      setCreating(false); setHomeMenu(false); setHomeError(''); setProjectName('');
+      setCreating(false); setHomeError(''); setProjectName('');
     } catch (error) { await api.leaveProject().catch(() => undefined); setHomeError(`${t('新建项目失败', 'Could not create project')}：${String(error)}`); }
     finally { creatingLock.current = false; setCreatingPending(false); }
   }
@@ -209,7 +239,6 @@ export function App() {
     } catch (error) { await api.leaveProject().catch(() => undefined); setHomeError(`${t('打开项目失败', 'Could not open project')}：${String(error)}`); setRetryProjectPath(path); }
   }
   async function pickProjectFolder() {
-    setHomeMenu(false);
     try {
       await checkDesktopVersion();
       const selected = await api.pickProjectFolder();
@@ -239,6 +268,13 @@ export function App() {
   async function createTextAsset(name: string, content: string): Promise<void> {
     const asset = await api.createTextAsset({ name, content });
     editor.execute(draft => { draft.assets.push(asset); });
+  }
+  async function removeLibraryAsset(id: string) {
+    const asset = editor.document.assets.find(item => item.id === id);
+    if (!asset) return;
+    // 照片随编辑事务立即更新，磁盘原件由后台在撤销、快照和剪贴板都释放后回收。
+    if (asset.kind !== 'image') await api.removeAsset(asset.path);
+    editor.removeAsset(id);
   }
   async function relinkAsset(id: string): Promise<void> {
     const asset = editor.document.assets.find(item => item.id === id);
@@ -370,7 +406,7 @@ export function App() {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[data-edit-menu],dialog'))) return;
     if (event.key === 'Escape') { chooseTool('select'); return; }
-    if (canvasShortcut(event, editor, selected)) return;
+    if (canvasShortcut(event, editor, selected, selectedConnections)) return;
     if (event.key === 'Delete' || event.key === 'Backspace') { editor.deleteObjects(selected, selectedConnections); setSelection([], []); }
     if (event.ctrlKey && event.key.toLowerCase() === 'z') { event.preventDefault(); if (event.shiftKey) editor.redo(); else editor.undo(); }
     if (event.ctrlKey && event.key.toLowerCase() === 'y') { event.preventDefault(); editor.redo(); }
@@ -400,8 +436,11 @@ export function App() {
     const copy = (event: ClipboardEvent) => {
       if (!folder || mode !== 'canvas' || inField(event.target) || (!selected.length && !selectedConnections.length) || !event.clipboardData) return;
       event.preventDefault();
-      event.clipboardData.setData(CANVAS_CLIPBOARD_MIME, JSON.stringify(copyCanvasSelection(editor, selected, selectedConnections)));
-      event.clipboardData.setData('text/plain', editor.document.objects.filter(item => selected.includes(item.id)).map(item => 'text' in item ? canvasTextPlainText(item.text) : '').filter(Boolean).join('\n'));
+      const snapshot = copyCanvasSelection(editor, selected, selectedConnections);
+      const text = snapshot.objects.map(item => 'text' in item ? canvasTextPlainText(item.text) : '').filter(Boolean).join('\n');
+      event.clipboardData.setData(CANVAS_CLIPBOARD_MIME, JSON.stringify(snapshot));
+      event.clipboardData.setData('text/plain', text);
+      event.clipboardData.setData('text/html', canvasClipboardHtml(snapshot, text));
       if (event.type === 'cut') { editor.deleteObjects(selected, selectedConnections); setSelection([], []); }
     };
     const pastePosition = () => {
@@ -483,6 +522,7 @@ export function App() {
   };
   if (!folder) return <main className="home">
     <header className="home-header"><strong>{t('工作台', 'Media Planning Workbench')}</strong><div className="header-actions">{themeToggle}{themeButton}{settings}</div></header>
+    <div className="home-project-actions"><button type="button" className="home-new-project" onClick={() => { setCreating(true); setHomeError(''); }}><Plus size={16} />{t('新建项目', 'New project')}</button><button type="button" onClick={pickProjectFolder}><FolderOpen size={16} />{t('打开项目文件夹', 'Open project folder')}</button></div>
     <div className="project-grid">
       {projects.map(project => {
         const name = project.name;
@@ -490,12 +530,15 @@ export function App() {
         if (project.summary.objects) files.push({ section: 'canvas', name: t('画布', 'Canvas'), meta: `${project.summary.objects} ${t('个对象', 'objects')}`, art: 'none', image: project.preview.canvas });
         if (project.summary.assets) files.push({ section: 'assets', name: t('素材', 'Assets'), meta: `${project.summary.assets} ${t('项素材', 'assets')}`, art: 'none', image: project.preview.media });
         if (project.summary.notes) files.push({ section: 'notes', name: t('笔记', 'Notes'), meta: `${project.summary.notes} ${t('篇笔记', 'notes')}`, art: 'none', image: project.preview.note });
-        const meta = project.status === 'invalid' ? t('项目文件无效', 'Invalid project') : files.length ? `${files.length} ${t('类内容', 'sections')}` : t('空项目', 'Empty project');
+        const details = files.map(file => file.meta);
+
+        const updatedAt = project.updatedAt ? new Date(project.updatedAt).toLocaleDateString(t('zh-CN', 'en'), { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+        const meta = project.status === 'invalid' ? t('项目文件无效', 'Invalid project') : [
+          [!files.length && t('空项目', 'Empty project'), ...details].filter(Boolean).join(' · '),
+          updatedAt
+        ].filter(Boolean).join('\n');
         return <GlassFolderCard key={project.folder} label={name} meta={meta} files={files} onOpen={() => openProject(project.folder)} onOpenSection={index => void openProject(project.folder, files[index].section)} onReveal={() => { void api.revealProject(project.folder).catch(error => setHomeError(String(error))); }} onDelete={() => { void deleteProject(project); }} onRename={() => { setRenamingFolder(project.folder); setProjectName(name); setHomeError(''); }} />;
       })}
-      <div className="home-create"><button className="project-card plus" aria-label={t('添加项目', 'Add project')} onClick={() => setHomeMenu(value => !value)}>+</button>
-        {homeMenu && <div className="home-menu"><button onClick={() => { setHomeMenu(false); setCreating(true); setHomeError(''); }}>{t('新建项目', 'New project')}</button><button onClick={pickProjectFolder}>{t('打开项目文件夹', 'Open project folder')}</button></div>}
-      </div>
     </div>
     {homeError && !creating && <div className="home-error" role="alert"><p>{homeError}</p>{retryProjectPath && <button onClick={() => void openProject(retryProjectPath)}>{t('重试打开', 'Retry open')}</button>}</div>}
     {(creating || renamingFolder) && <div className="dialog-backdrop"><form className="project-dialog" onSubmit={event => { event.preventDefault(); void createProject(); }}>
@@ -510,13 +553,14 @@ export function App() {
     <nav className="workspace-nav-left" aria-label={t('工作台导航', 'Workbench navigation')}><button type="button" onClick={async () => {  try { await autosave.current?.flush(); await api.leaveProject(); resetInteraction(); setFolder(null); setPlayback(null); await refreshProjects(); } catch { setSaveState('保存失败'); } }}>{t('‹ 项目', '‹ Projects')}</button><WorkspaceModeSwitch mode={mode} onModeChange={changeMode} /></nav>
     <div className="workspace-header-center"><strong>{document.name}</strong><span>{saveState === '已保存' ? t('已保存', 'Saved') : saveState === '未保存' ? t('未保存', 'Unsaved') : saveState === '保存失败' ? t('保存失败', 'Save failed') : t('已载入恢复快照，请保存', 'Recovery loaded; please save')}</span></div>
     <nav className="workspace-nav-actions" aria-label={t('编辑操作', 'Editing actions')}>
+      <ProjectSearch project={document} onPick={visitSearchHit}/>
       {saveState === '保存失败' && <button type="button" onClick={() => { void autosave.current?.flush().catch(() => undefined); }}>{t('重试保存', 'Retry save')}</button>}
       <button type="button" className="nav-icon-button" aria-label={t('撤销', 'Undo')} title={t('撤销', 'Undo')} onClick={() => editor.undo()}><WorkbenchIcon name="undo" size={16} /><span>{t('撤销', 'Undo')}</span></button>
       <button type="button" className="nav-icon-button" aria-label={t('重做', 'Redo')} title={t('重做', 'Redo')} onClick={() => editor.redo()}><WorkbenchIcon name="redo" size={16} /><span>{t('重做', 'Redo')}</span></button>
       {themeToggle}{themeButton}{settings}
     </nav>
   </header>{mode === 'notes' && currentNote ? <NotesWorkspace notes={document.notes} activeId={currentNote.id} openIds={openNoteIds} onOpen={id => openNote(id)} onClose={closeNote} onCreate={createNote} onDuplicate={id => openNote(editor.duplicateNote(id))} onDelete={id => { editor.deleteNote(id); closeNote(id); }}>
-    <Suspense fallback={<div className="note-paper">{t('正在打开笔记…', 'Opening note…')}</div>}><NoteEditor key={currentNote.id} note={currentNote} assets={document.assets} notes={document.notes} onOpenNote={openNote} initialReadMode={readingNoteId === currentNote.id} onChange={change => editor.updateNote(currentNote.id, change)} onImportImages={importNoteImages} onMoveSelection={(targetId, remaining, selected) => editor.moveNoteSelection(currentNote.id, targetId, remaining, selected)} /></Suspense>
+    <Suspense fallback={<div className="note-paper">{t('正在打开笔记…', 'Opening note…')}</div>}><NoteEditor searchTarget={searchTarget?.kind === 'note' && searchTarget.id === currentNote.id ? searchTarget : null} onSearchHandled={() => setSearchTarget(null)} key={currentNote.id} note={currentNote} assets={document.assets} notes={document.notes} onOpenNote={openNote} initialReadMode={readingNoteId === currentNote.id} onRename={(name, references) => editor.renameNote(currentNote.id, name, references)} onChange={change => editor.updateNote(currentNote.id, change)} onImportImages={importNoteImages} onMoveSelection={(targetId, remaining, selected) => editor.moveNoteSelection(currentNote.id, targetId, remaining, selected)} /></Suspense>
   </NotesWorkspace> : <div className="workspace"><section ref={canvasRef} className="canvas" data-placement-preview={placementGhost?.kind} data-selected={selected.join(',')} style={{ backgroundSize: `${24 * document.camera.scale}px ${24 * document.camera.scale}px`, backgroundPosition: `${document.camera.x}px ${document.camera.y}px` }} onDragEnter={() => { if (!externalDrag.current) cancelledDrop.current = false; externalDrag.current = true; }} onDragOver={event => { event.preventDefault(); if (event.buttons & 2) { cancelledDrop.current = true; setDropPreview(null); } event.dataTransfer.dropEffect = cancelledDrop.current ? 'none' : 'copy'; if (!cancelledDrop.current) setDropPreview({ x: event.clientX, y: event.clientY, label: '松开放入素材' }); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setDropPreview(null); externalDrag.current = false; } }} onDrop={dropItem}>
     <CanvasStage editor={editor} document={document} viewport={viewport} tool={tool} arrowRouting={arrowRouting} selected={selected} trimMode={trimMode} analysis={analysis} onSelect={setSelected} onTool={setTool} onSpacePan={() => { spacePanUsed.current = true; }} onOpenNote={id => openNote(id, true)} placementGhost={placementGhost} onOpenInspector={(tab = '样式') => { setInspectorTab(tab); setInspectorRequested(value => value + 1); }}/>
     {importing && <div className="import-status" role="status">正在导入素材…</div>}
@@ -533,14 +577,9 @@ export function App() {
         <WorkbenchIcon name={kind} />{persistent && <Pin className="tool-persistent-mark" size={11} aria-hidden="true" />}
       </button>;
     })}
-  </div>{toolPersistent && <p id="persistent-tool-hint" className="tool-persistent-hint" role="status">{t('持续使用 · Esc 退出', 'Keep using · Esc to exit')}</p>}{tool === 'arrow' && <label className="arrow-routing">{t('路径', 'Path')}<select aria-label={t('箭头路径', 'Arrow path')} value={arrowRouting} onChange={event => setArrowRouting(event.target.value as 'straight' | 'elbow')}><option value="straight">{t('直线', 'Straight')}</option><option value="elbow">{t('折线', 'Elbow')}</option></select></label>}<input className="shape-search" aria-label={t('搜索图形', 'Search shapes')} placeholder={t('搜索图形', 'Search shapes')} value={shapeSearch} onChange={event => setShapeSearch(event.target.value)} />
-    {Object.entries(shapeGroups).map(([group, kinds]) => {
-      const matches = kinds.filter(kind => !shapeSearch || shapeLabels[kind].toLocaleLowerCase().includes(shapeSearch.toLocaleLowerCase()) || kind.toLocaleLowerCase().includes(shapeSearch.toLocaleLowerCase()));
-      return matches.length ? <details className="shape-group" key={group} open={!!shapeSearch || !collapsedGroups.includes(group)}>
-        <summary onClick={event => { event.preventDefault(); setCollapsedGroups(groups => groups.includes(group) ? groups.filter(item => item !== group) : [...groups, group]); }}>{group}</summary><div className="tool-grid">{matches.map(kind => <button key={kind} className="tool-tile" title={shapeLabels[kind]} aria-label={shapeLabels[kind]} onPointerDown={event => beginPlacement(event, kind as typeof shapeKinds[number])} aria-pressed={tool === kind} onClick={() => { if (!suppressClick.current) chooseTool(kind); }} onDoubleClick={() => void addObject(kind)}><ShapeIcon kind={kind}/><span>{shapeLabels[kind]}</span></button>)}</div>
-      </details> : null;
-    })}</>}
-  library={<><button onClick={importAssets}>+ 导入素材</button><TextAssetCreator onCreate={createTextAsset}/><MediaTaskList document={document} analysis={analysis} onCancel={taskId => { void api.cancelTask(taskId); }} onRetry={retryAnalysis}/><AssetLibrary assets={document.assets} notes={document.notes} referencedIds={referencedIds} processingAssetIds={processingAssetIds} failedAssetIds={failedAssetIds} onPlace={beginPlacement} onAdd={addObject} onRelink={relinkAsset} onReveal={path => { void api.revealAsset(path).catch(error => setSaveState(`${t('无法显示素材文件', 'Could not reveal asset')}: ${String(error)}`)); }} onRemove={async id => { const asset = editor.document.assets.find(item => item.id === id); if (!asset) return; try { await api.removeAsset(asset.path); editor.removeAsset(id); } catch (error) { setSaveState(`${t('移除素材失败', 'Could not remove asset')}: ${String(error)}`); } }} onOpenNote={id => { if (!suppressClick.current) openNote(id); }} onAddNote={id => { void addObject('note', id); }} onPlaceNote={(event, id) => beginPlacement(event, 'note', id)} onDuplicateNote={id => openNote(editor.duplicateNote(id))} onRemoveNote={id => { editor.deleteNote(id); closeNote(id); }}/></>}
+  </div>{toolPersistent && <p id="persistent-tool-hint" className="tool-persistent-hint" role="status">{t('持续使用 · Esc 退出', 'Keep using · Esc to exit')}</p>}{tool === 'arrow' && <label className="arrow-routing">{t('路径', 'Path')}<select aria-label={t('箭头路径', 'Arrow path')} value={arrowRouting} onChange={event => setArrowRouting(event.target.value as 'straight' | 'elbow')}><option value="straight">{t('直线', 'Straight')}</option><option value="elbow">{t('折线', 'Elbow')}</option></select></label>}
+    <ShapeLibrary tool={tool} onSelect={kind => { if (!suppressClick.current) chooseTool(kind); }} onAdd={kind => { void addObject(kind); }} onDrag={beginPlacement} /></>}
+  library={<><button onClick={importAssets}>+ 导入素材</button><TextAssetCreator onCreate={createTextAsset}/><MediaTaskList document={document} analysis={analysis} onCancel={taskId => { void api.cancelTask(taskId); }} onRetry={retryAnalysis}/><AssetLibrary searchTarget={searchTarget?.kind === 'asset' ? searchTarget : null} onSearchHandled={() => setSearchTarget(null)} assets={document.assets} notes={document.notes} noteReferences={noteReferences} canvasReferences={canvasReferences} lockedReferences={lockedReferences} processingAssetIds={processingAssetIds} failedAssetIds={failedAssetIds} onPlace={beginPlacement} onAdd={addObject} onRelink={relinkAsset} onReveal={path => api.revealAsset(path)} onRemove={removeLibraryAsset} onOpenNote={id => { if (!suppressClick.current) openNote(id); }} onAddNote={id => { void addObject('note', id); }} onPlaceNote={(event, id) => beginPlacement(event, 'note', id)} onDuplicateNote={id => openNote(editor.duplicateNote(id))} onRemoveNote={id => { editor.deleteNote(id); closeNote(id); }}/></>}
   inspector={mergedInspector} autoOpenProperties={!!selectedMedia} propertiesRequest={inspectorRequested} libraryRequest={libraryRequested}/>
   </div>}{dropPreview && <div className={`drop-ghost${dropPreview.shape ? ' drop-ghost-shape' : ''}${dropPreview.note ? ' drop-ghost-note' : ''}`} style={{ left: dropPreview.x + 12, top: dropPreview.y + 12 }}>{dropPreview.image && <img src={dropPreview.image} alt=""/>}{dropPreview.shape ? <ShapeIcon kind={dropPreview.shape}/> : dropPreview.note ? <><strong>{dropPreview.label}</strong><span>笔记</span></> : <span>{dropPreview.label}</span>}</div>}{themeModal}</div>;
 }

@@ -1,11 +1,76 @@
 // 使用示例：npm run test:e2e。验证项目从首页创建、编辑、保存和重开。
 import { _electron, expect, test, type ElectronApplication } from '@playwright/test';
-import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { newDocument, type ProjectDocument } from '../../src/core/document';
+import { newNote } from '../../src/core/note';
 
 const electronExecutable = createRequire(import.meta.url)('electron') as string;
+
+test('素材库和画布双向删除照片，撤销重做和重开保护共享及笔记引用', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-photo-remove-'));
+  const folder = path.join(root, 'projects', '照片整理'), file = path.join(folder, 'project.json');
+  const doc = newDocument('照片整理');
+  let application: ElectronApplication | undefined;
+  try {
+    await mkdir(path.join(folder, 'assets'), { recursive: true });
+    for (const [index, name] of ['街景.png', '笔记插图.png'].entries()) {
+      await copyFile('tests/fixtures/sample.png', path.join(folder, 'assets', name));
+      const assetId = crypto.randomUUID();
+      doc.assets.push({ id: assetId, name, path: 'assets/' + name, kind: 'image', status: 'ready' });
+      doc.objects.push({ id: crypto.randomUUID(), kind: 'image', assetId, x: 60 + index * 180, y: 70, width: 100, height: 80, groupId: null });
+    }
+    const note = newNote('采集笔记');
+    note.document.content = [{ type: 'paragraph', content: [{ type: 'text', text: '![[笔记插图.png]]' }] }];
+    doc.notes.push(note);
+    doc.objects.push({ ...doc.objects[0], id: crypto.randomUUID(), y: 230 });
+    await writeFile(file, JSON.stringify(doc));
+    const saved = async (): Promise<ProjectDocument> => JSON.parse(await readFile(file, 'utf8'));
+    const env: Record<string, string> = { ...process.env, WORKBENCH_E2E_ROOT: root }; delete env.ELECTRON_RUN_AS_NODE;
+    application = await _electron.launch({ executablePath: electronExecutable, args: ['.'], env });
+    const page = await application.firstWindow();
+    const open = () => page.getByRole('button', { name: doc.name, exact: true }).click();
+    await open();
+    const canvas = page.locator('.canvas');
+    await expect(canvas.locator('canvas').first()).toBeVisible();
+    const remove = page.getByRole('button', { name: '移除 街景.png', exact: true });
+    const protectedImage = page.getByRole('button', { name: '移除 笔记插图.png', exact: true });
+    await expect(protectedImage).toBeDisabled();
+    await expect(protectedImage).toHaveAttribute('title', '笔记正在使用');
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+    await expect.poll(async () => (await saved()).objects.map(item => item.id)).toEqual([doc.objects[1].id]);
+    await page.keyboard.press('Control+z'); await expect(remove).toBeEnabled();
+    await canvas.click({ position: { x: 100, y: 100 } }); await page.keyboard.press('Delete');
+    await expect.poll(async () => (await saved()).objects.length).toBe(2);
+    await expect(remove).toBeEnabled();
+    await canvas.click({ position: { x: 100, y: 260 } }); await page.keyboard.press('Delete');
+    await expect(remove).toHaveCount(0);
+    await page.keyboard.press('Control+z'); await expect(remove).toBeEnabled();
+    await page.keyboard.press('Control+y'); await expect(remove).toHaveCount(0);
+    await expect.poll(async () => (await saved()).assets.map(asset => asset.name)).toEqual(['笔记插图.png']);
+    // 当前会话的撤销栈仍可能取回原图。
+    expect((await readFile(path.join(folder, 'assets', '街景.png'))).length).toBeGreaterThan(0);
+    await page.getByRole('button', { name: '‹ 项目', exact: true }).click(); await open();
+    await expect(remove).toHaveCount(0); await expect(protectedImage).toBeDisabled();
+    // 再产生一次保存，让恢复快照也越过本次删除。旧桌面进程退出后才允许回收。
+    const revision = (await saved()).revision;
+    await canvas.hover({position:{ x: 85, y: 285 }}); await page.mouse.wheel(0, 25);
+    await expect.poll(async () => (await saved()).revision).toBeGreaterThan(revision);
+    await application.close();
+    application = await _electron.launch({ executablePath: electronExecutable, args: ['.'], env });
+    // 只在隔离的测试进程模拟剪贴板没有引用，避免修改系统剪贴板。
+    await application.evaluate(({clipboard}) => { clipboard.read = async () => []; });
+    const fresh = await application.firstWindow();
+    await fresh.getByRole('button', { name: doc.name, exact: true }).click();
+    await expect(fresh.locator('.konvajs-content')).toBeVisible();
+    expect(await readdir(path.join(folder, 'assets'))).toEqual(['笔记插图.png']);
+  } finally {
+    try { await application?.close(); } finally { await rm(root, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+});
 
 test('项目创建后画布对象能保存并重开', async () => {
   const testRoot = await mkdtemp(path.join(os.tmpdir(), 'workbench-e2e-'));
@@ -27,7 +92,6 @@ test('项目创建后画布对象能保存并重开', async () => {
     await page.getByRole('button', { name: '选择文件夹' }).click();
     await expect(page.locator('.settings-path')).toHaveText(chosenRoot);
     await page.getByRole('button', { name: '设置', exact: true }).click();
-    await page.locator('.plus').click();
     await page.getByRole('button', { name: '新建项目' }).click();
     await page.getByLabel('项目名称').fill('端到端项目');
     await page.getByRole('button', { name: '创建项目' }).click();
@@ -100,7 +164,6 @@ test('素材库移除会同步删除项目素材文件', async () => {
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '选择文件夹' }).click();
     await page.getByRole('button', { name: '设置', exact: true }).click();
-    await page.locator('.plus').click();
     await page.getByRole('button', { name: '新建项目' }).click();
     await page.getByLabel('项目名称').fill('素材清理');
     await page.getByRole('button', { name: '创建项目' }).click();

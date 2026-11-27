@@ -11,7 +11,7 @@ await mkdir(output, { recursive: true });
 for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-controls-')), folder = path.join(root, 'projects', 'preview');
   await mkdir(path.join(folder, 'assets'), { recursive: true });
-  const doc = { schemaVersion: 5, id: crypto.randomUUID(), name: '画布控件验收', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
+  const doc = { schemaVersion: 6, id: crypto.randomUUID(), name: '画布控件验收', revision: 0, camera: { x: 0, y: 0, scale: 1 }, assets: [], objects: [], notes: [], markers: [], connections: [], groups: [] };
   const base = { x: 80, y: 80, width: 220, height: 140, groupId: null, fill: '#e0ebff', stroke: '#315a87' };
   doc.objects.push({ ...base, id: crypto.randomUUID(), kind: 'roundedRectangle' }, { ...base, id: crypto.randomUUID(), kind: 'callout', x: 370 });
   doc.objects.push({ id: crypto.randomUUID(), kind: 'text', x: 680, y: 80, width: 190, height: 240, groupId: null, fontSize: 20, color: '#172033', align: 'left', writingMode: 'vertical-rl', text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '窗外的雨慢慢停了。' }, { type: 'text', text: '早上七点半', marks: [{ type: 'bold' }] }] }] } });

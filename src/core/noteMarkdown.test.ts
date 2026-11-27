@@ -2,11 +2,36 @@
 import { describe, expect, it } from 'vitest';
 import { newNote } from './note';
 import type { RichTextDocument } from './richText';
-import { exportNoteMarkdown, noteMarkdownSource, renderNoteMarkdown } from './noteMarkdown';
+import { bindNoteTitles, exportNoteMarkdown, noteBacklinks, noteMarkdownSource, portableNoteMarkdown, renderNoteMarkdown } from './noteMarkdown';
 
 const documentOf = (text: string): RichTextDocument => ({ type: 'doc', content: text.split('\n').map(line => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })) });
 
 describe('笔记 Markdown', () => {
+  it('改名时绑定标题，保留别名、跨格式与代码，重名不会错跳', () => {
+    const target = newNote('采访'), source = newNote('记录'), other = newNote('采访');
+    source.document = documentOf('[[采访|引言]] 和 `[[采访]]`');
+    source.document.content[0].content = [{ type: 'text', text: '[[采' }, { type: 'text', text: '访|引言]] 和 `[[采访]]`', marks: [{ type: 'bold' }] }];
+    expect(noteBacklinks([target, source], target.id)).toEqual([source]);
+    const updated = bindNoteTitles([target, source], [target.name, '访谈']).get(source.id)!;
+    target.name = '访谈'; source.document = updated;
+    expect(renderNoteMarkdown(updated, [], [target])).toContain('data-open-note="' + target.id + '">引言');
+    expect(noteMarkdownSource(updated).text).toContain('`[[采访]]`');
+    target.name = '采访';
+    expect(renderNoteMarkdown(documentOf('[[采访]]'), [], [target, other])).toContain('data-ambiguous-note');
+  });
+  it('便携正文匹配结构化、Wiki 和标准图片；保留代码与外链并去重', () => {
+    const note = newNote('样本');
+    note.document = documentOf('![[封面|240]] ![预览][a] `![[未引用]]`\n\n[a]: cover.png\n![在线](https://example.com/image.png)');
+    const asset = { id: crypto.randomUUID(), name: 'cover.png', kind: 'image' as const, path: 'assets/空间 #1.png', status: 'ready' as const };
+    note.document.content.push({ type: 'projectImage', attrs: { assetId: asset.id } });
+    const source = note.document.content[0].content![0];
+    source.text = source.text!.replace('封面', asset.name);
+    const output = portableNoteMarkdown(note, [asset]);
+    expect(output.assetPaths).toEqual([asset.path]);
+    expect(output.markdown.match(/assets\/%E7%A9%BA%E9%97%B4%20%231.png/g)).toHaveLength(3);
+    expect(output.markdown).toContain('`![[未引用]]`');
+    expect(output.markdown).toContain('https://example.com/image.png');
+  });
   it('导出保留手写语法，同时序列化格式、编号和多行引用', () => {
     const document: RichTextDocument = { type: 'doc', content: [
       ...documentOf('# 手写标题\n**手写粗体**').content,

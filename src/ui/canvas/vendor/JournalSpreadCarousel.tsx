@@ -675,6 +675,7 @@ export default function JournalSpreadCarousel({
       {grid ? <ImageStackGrid spreads={spreads} activeId={activeId} onReorder={onReorder} onOpen={next => { setGrid(false); go(next, easeInOut, true) }}/> : <div
         ref={stageRef}
         className="jsc-stage"
+        data-image-id={current?.id}
         data-zoomed={zoom.scale > 1 ? '' : undefined}
         data-drag={dragging ? "" : undefined}
         onPointerDown={onPointerDown}
@@ -699,6 +700,7 @@ export default function JournalSpreadCarousel({
                 }}
                 className="jsc-item"
                 data-i={i}
+                data-image-id={s.id}
                 role="group"
                 aria-roledescription="spread"
                 aria-label={(s.label ?? "Spread " + (i + 1)) + ", " + (i + 1) + " of " + n}

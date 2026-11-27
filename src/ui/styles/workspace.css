@@ -181,6 +181,7 @@ html[data-theme$="-dark"] .note-assist{background:var(--wb-surface-alt)}
 @media(max-width:800px){.note-breadcrumb{display:none}.note-commandbar{justify-content:flex-end}.note-findbar>input{width:120px}}
 .note-layout.is-compact .note-main-panes{overflow-x:auto}
 .note-layout.is-compact .note-assist{min-width:200px}
+.assist-overlay .note-assist{position:absolute;inset:0 0 0 auto;z-index:4;max-width:85%;border-inline-start:1px solid var(--wb-border);box-shadow:-5px 0 16px #0002}
 .note-layout.is-compact .note-main-panes>.note-markdown-preview{min-width:240px;padding-inline:20px}
 /* 画布面板只保留一条边界，固定面板头与滚动内容各自负责空间。 */
 .workspace-dock{display:flex;flex-direction:column;min-width:0;border:0;background:var(--wb-surface-alt)}
@@ -203,7 +204,10 @@ html[data-theme$="-dark"] .note-assist{background:var(--wb-surface-alt)}
 .tool-tile{border:1px solid transparent;border-radius:5px;min-height:54px;gap:6px;padding:8px 2px;font-size:10px}
 .tool-tile:hover{border-color:var(--wb-border);background:var(--wb-surface-alt)}
 .shape-icon{width:24px;height:24px;color:var(--wb-foreground)}
-.tools-panel .tool-grid{gap:3px;grid-template-columns:repeat(auto-fill,minmax(48px,1fr))}
+.tools-panel .tool-grid{gap:3px;grid-template-columns:repeat(auto-fill,minmax(min(100%,62px),1fr))}
+.shape-library-filter{display:flex;align-items:center;gap:4px;margin-bottom:6px}
+.tools-panel .shape-library-filter .shape-search{margin:0;min-width:0;flex:1}
+.tools-panel .tool-tile span:last-child{white-space:normal;line-height:1.25;overflow-wrap:anywhere}
 .canvas-basic-tools{display:flex;align-items:center;gap:4px;margin:0 0 10px;padding-bottom:9px;border-bottom:1px solid var(--wb-border)}
 .canvas-basic-tools button{display:flex;align-items:center;justify-content:center;flex:1;gap:5px;font-size:12px;padding:5px}
 .canvas-basic-tools button[aria-pressed=true]{background:var(--wb-secondary);color:var(--wb-foreground);border-color:transparent}
@@ -246,6 +250,21 @@ html[data-theme$="-dark"] .note-assist{background:var(--wb-surface-alt)}
 .asset-row>.editor-icon-button{flex-basis:24px;width:24px;height:24px;min-height:24px;padding:3px!important;opacity:0}
 .asset-row:hover>.editor-icon-button,.asset-row:focus-within>.editor-icon-button{opacity:1}
 .asset-row>.editor-icon-button svg{width:14px}
+.asset-items .asset-row{flex-wrap:wrap}
+.asset-row .asset-audition{flex-basis:100%;display:grid;gap:4px;color:var(--wb-primary);padding:4px}
+.asset-audition audio,.asset-audition svg{display:block;width:100%;max-width:100%;min-width:0}
+.asset-audition svg{height:24px}
+.asset-audition audio{height:32px}
+.asset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,126px),1fr));gap:9px;align-items:start}
+.asset-grid .asset-row{align-content:start;justify-content:flex-end;gap:2px;padding-bottom:4px}
+.asset-grid .asset-row .asset{flex:0 0 100%;flex-direction:column;align-items:stretch;gap:4px;padding:4px}
+.asset-grid .asset-details{width:100%}
+.asset-grid .asset-preview{width:100%;height:auto;aspect-ratio:16/10;object-fit:contain}
+.asset-grid .asset-preview>.asset-preview{height:100%;aspect-ratio:auto}
+.asset-grid .asset-preview-text{font-size:12px}
+.asset-action-error{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:6px 0;color:var(--wb-foreground)}
+.asset-action-error span{width:100%}
+.asset-action-error button{color:var(--wb-primary)}
 @media(prefers-reduced-motion:reduce){.panel-resize-handle::after{transition:none}}
 /* 批注连线跨过正文边距，始终位于交互浮层下方。 */
 .note-annotation-links{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:7}
@@ -271,6 +290,9 @@ html[data-theme$="-dark"] .note-assist{background:var(--wb-surface-alt)}
 .note-markdown-preview .hljs-string,.note-markdown-preview .hljs-title{color:#267358}
 .note-markdown-preview .hljs-number,.note-markdown-preview .hljs-literal{color:#906321}
 .note-markdown-preview .hljs-comment{color:var(--wb-muted-foreground)}
+.waypoint-fields { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:5px; align-items:end; }
+.waypoint-fields label { display:flex; flex-direction:column; align-items:stretch; min-width:0; }
+.waypoint-fields input { width:100%; min-width:0; }
 html[data-theme$="-dark"] .note-markdown-preview .hljs-keyword{color:#eda6cf}
 html[data-theme$="-dark"] .note-markdown-preview .hljs-string{color:#97d3af}
 html[data-theme$="-dark"] .note-markdown-preview .hljs-number{color:#e3c185}

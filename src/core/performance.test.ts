@@ -20,6 +20,38 @@ describe('有界缓存', () => {
 });
 
 describe('撤销快照共享', () => {
+  it('批量修改线条样式只校验涉及的线，一次撤销整组选区', () => {
+    const doc = newDocument('多选连线');
+    doc.objects.push({ id: crypto.randomUUID(), kind: 'rectangle', groupId: null, x: 0, y: 0, width: 30, height: 20, fill: '#ffffff', stroke: '#000000' });
+    for (const x of [10, 20, 30]) doc.connections.push({
+      id: crypto.randomUUID(), routing: 'straight', from: { kind: 'free', point: { x, y: 0 } }, to: { kind: 'free', point: { x, y: 20 } }
+    });
+    let normalized = 0;
+    const editor = new Editor(doc, () => { normalized++; });
+    const original = editor.document, selected = original.connections.slice(1).map(line => line.id);
+    normalized = 0;
+    editor.editConnections(selected, line => { line.style = { dash: 'dashed' }; });
+    expect(normalized).toBe(0);
+    expect(editor.document.objects).toBe(original.objects);
+    expect(editor.document.connections[0]).toBe(original.connections[0]);
+    expect(editor.document.connections.slice(1).map(line => line.style?.dash)).toEqual(['dashed', 'dashed']);
+    editor.undo();
+    expect(editor.document.connections).toBe(original.connections);
+    expect(editor.canUndo).toBe(false);
+  });
+  it('增量对象预览基于原始坐标，非法引用不会污染历史', () => {
+    const doc = newDocument('增量编辑'), id = crypto.randomUUID();
+    doc.objects.push({ id, kind: 'text', x: 0, y: 0, width: 80, height: 40, groupId: null, text: canvasTextFromPlainText('文本'), fontSize: 16, color: '#000000', align: 'left' });
+    const editor = new Editor(doc), original = editor.document;
+    for (const dx of [4, 8]) editor.editObjects([id], target => { target.x += dx; }, 'preview');
+    expect(editor.document.objects[0].x).toBe(8);
+    editor.commitPreview();
+    expect(editor.document.revision).toBe(original.revision + 1);
+    expect(() => editor.editObjects([id], item => { item.groupId = crypto.randomUUID(); })).toThrow('分组不存在');
+    expect(editor.document.objects[0].groupId).toBeNull();
+    editor.undo(); expect(editor.document.objects).toBe(original.objects);
+    editor.redo(); expect(editor.document.objects[0].x).toBe(8);
+  });
   it('重排仍复用对应实体，深层变化只替换变化分支', () => {
     const old = [{ id: 'a', data: { text: 'a' } }, { id: 'b', data: { text: 'b' } }];
     const reordered = shareSnapshot(old, structuredClone([old[1], old[0]]));

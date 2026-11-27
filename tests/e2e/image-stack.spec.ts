@@ -8,7 +8,9 @@ import os from 'node:os';
 import { newDocument, type ProjectDocument } from '../../src/core/document';
 
 for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠图浏览与逐图备注 ${theme} ${scale * 100}%`, async ({}, testInfo) => {
-  test.setTimeout(60_000);
+  // 同一次真实桌面会话覆盖合并、翻页、排序、重开与拆图。150% 全量回归中曾在最后一次重做保存仅等到 380 ms 时耗尽 60 秒。
+  // 为整个生命周期和原生截图留出余量；单步断言沿用默认超时，仍会独立报告交互或存盘故障。
+  test.setTimeout(100_000);
   const root = await mkdtemp(path.join(os.tmpdir(), 'workbench-image-stack-'));
   const folder = path.join(root, 'projects', '叠图');
   await mkdir(path.join(folder, 'assets'), { recursive: true });
@@ -87,7 +89,8 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠�
     // 不同比例的图片也按各自的展示大小折叠，截取真实手势的中间帧。
     const firstStage = (await viewer.locator('.jsc-stage').boundingBox())!;
     await page.mouse.move(firstStage.x + firstStage.width * .65, firstStage.y + firstStage.height / 2);
-    await page.mouse.down(); await page.mouse.move(firstStage.x + firstStage.width * .55, firstStage.y + firstStage.height / 2, { steps: 8 });
+    // 150% 实窗每个指针插值帧都会重绘折页；以实际起点、中间截图位和终点覆盖轨迹。
+    await page.mouse.down(); await page.mouse.move(firstStage.x + firstStage.width * .55, firstStage.y + firstStage.height / 2, { steps: 3 });
     await expect.poll(pageSize).toEqual(sizesBefore); await capture('viewer-mixed-ratio-turn.png');
     await viewer.locator('.jsc-stage').dispatchEvent('pointercancel'); await page.mouse.up();
     await viewer.getByRole('button', { name: '下一张图片', exact: true }).click();
@@ -112,7 +115,7 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠�
     await page.mouse.wheel(0, -160);
     await expect.poll(async () => Number((await zoom.textContent())?.replace('%', ''))).toBeGreaterThan(150);
     const beforePan = await viewer.locator('.jsc-camera').getAttribute('style');
-    await page.mouse.down(); await page.mouse.move(zoomStage.x + zoomStage.width / 2 + 100, zoomStage.y + zoomStage.height / 2 + 70, { steps: 8 }); await page.mouse.up();
+    await page.mouse.down(); await page.mouse.move(zoomStage.x + zoomStage.width / 2 + 100, zoomStage.y + zoomStage.height / 2 + 70, { steps: 3 }); await page.mouse.up();
     expect(await viewer.locator('.jsc-camera').getAttribute('style')).not.toBe(beforePan);
     await expect(viewer.locator('.jsc-position')).toHaveText('2 / 3');
     await expect(caption).toHaveValue('第二张：保留现场颜色\n用于后期对照');
@@ -134,9 +137,9 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠�
     const stage = (await viewer.locator('.jsc-stage').boundingBox())!;
     await page.mouse.move(stage.x + stage.width * .65, stage.y + stage.height / 2);
     await page.mouse.down();
-    await page.mouse.move(stage.x + stage.width * .55, stage.y + stage.height / 2, { steps: 8 });
+    await page.mouse.move(stage.x + stage.width * .55, stage.y + stage.height / 2, { steps: 3 });
     await capture('viewer-dragging.png');
-    await page.mouse.move(stage.x + stage.width * .25, stage.y + stage.height / 2, { steps: 12 });
+    await page.mouse.move(stage.x + stage.width * .25, stage.y + stage.height / 2, { steps: 5 });
     await page.mouse.up();
     await testInfo.attach('翻页指针事件', { body: JSON.stringify(await viewer.locator('.jsc-stage').evaluate(element => (element as HTMLElement & { dragEvents: unknown[] }).dragEvents)), contentType: 'application/json' });
     await expect(viewer.locator('.jsc-position')).toHaveText('3 / 3');
@@ -159,7 +162,7 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠�
       });
     });
     const first = (await gridImages.nth(0).boundingBox())!, last = (await gridImages.nth(2).boundingBox())!;
-    const startDrag = async () => { await page.mouse.move(first.x + first.width / 2, first.y + 60); await page.mouse.down(); await page.mouse.move(last.x + last.width + 8, last.y + 60, { steps: 12 }); };
+    const startDrag = async () => { await page.mouse.move(first.x + first.width / 2, first.y + 60); await page.mouse.down(); await page.mouse.move(last.x + last.width + 8, last.y + 60, { steps: 5 }); };
     await startDrag();
     await expect(viewer.locator('[data-insert]')).toHaveCount(1);
     await capture('viewer-grid-dragging.png');
@@ -178,6 +181,14 @@ for (const scale of [1, 1.5]) for (const theme of ['light', 'dark']) test(`叠�
     await viewer.getByRole('button', { name: '关闭叠图浏览', exact: true }).click();
     await page.keyboard.press('Control+z'); await expect.poll(imageOrder).toEqual(originalOrder);
     await page.keyboard.press('Control+y'); await expect.poll(imageOrder).toEqual([originalOrder[1], originalOrder[2], originalOrder[0]]);
+    // 面板卸载和重挂之间，观察器可能收到 0×0；固定这个时序以复现叠图绘制空缓冲区的异常。
+    await page.locator('.canvas').evaluate(async element => {
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      element.style.display = 'none'; await frame(); await frame();
+      element.style.removeProperty('display'); await frame(); await frame();
+    });
+    expect(errors).toEqual([]);
+    await expect(page.locator('.canvas canvas').first()).toBeVisible();
     // 保存重开保留新顺序；当前身份及备注随图片移动，键盘排序保留焦点。
     await page.getByRole('button', { name: '‹ 项目', exact: true }).click(); await page.getByRole('button', { name: document.name, exact: true }).click();
     await expect(page.locator('.canvas')).toBeVisible();
