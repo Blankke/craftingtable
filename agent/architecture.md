@@ -61,6 +61,7 @@
 - 预览生成最多并行两项，缓存命中直接返回，不排入编码队列；`project-media` 的 `edge` 参数只允许固定尺寸档位，经主进程和后台真实路径校验后生成预览，缓存限制 128 MiB／256 文件。`src/core/imageResolution.ts` 统一档位和裁剪像素需求，`imageResources.ts` 共享使用中的 ImageBitmap、最多四项读取/解码，最后一个引用离场时关闭；分辨率切换先保留已有图面，再替换资源。图像导出临时读取全尺寸图片，完成后释放；叠图总览使用小图，折页保留几何而只挂载当前及相邻两页图片，放大详情读取全图。
 - 放置图片与恢复自然比例通过 `assets:image-dimensions` 受限 IPC 读取后台尺寸元数据，并按旋转标记调整宽高；独立串行探测避免批量导入同时展开原图或被媒体分析、预览编码队列阻塞。拖放浮层只读取 256px 预览；图片比例不依赖缩略图舍入尺寸。
 - `scripts/maintenance/optimize-project-images.mjs` 默认预览，`--apply` 离线整理项目。将静态 PNG 原件与高压缩 PNG、两档无损 WebP 比较，在解码尺寸与全部 RGBA 一致的候选中取最小文件。单图顺序处理，用日志同步主文件和恢复快照引用，支持中断恢复。
+- `scripts/maintenance/convert-project-avif-to-png.mjs` 默认预览项目 AVIF 数量，`--apply` 将素材转为 16 位 PNG；逐张比较解码后的 16 位 RGBA 像素，共用图片整理日志同步主文件与恢复快照，再移除旧素材。转换会显著增加磁盘占用。
 - 首页列表只读项目文档，按修订缓存由实际对象生成的 SVG 预览和 FFmpeg 媒体缩略图；画布预览复现项目保存的最后相机视口，列出项目不切换活动项目。音频波形缓存为带版本头的单声道 PCM 峰值二进制文件，画布按裁剪区间与 pixelsPerSecond 重采样到像素列并以单条 Konva Shape 绘制 1px 峰值线，改色与时间缩放不重新分析素材。
 - `electron/mediaTools.ts`：主进程与后台共用平台媒体工具路径；开发使用 `vendor/win-x64` 或 `vendor/linux-x64`，发行包放在 resources/vendor。`scripts/build/prepare-media.mjs` 依据固定下载清单校验归档和工具 SHA-256，支持断点续传。
 - `scripts/build/`：Electron 编译、Hello 路径、图标生成和媒体工具准备；`scripts/dev/`：免安装桌面入口；`scripts/test/`：完整回归与冒烟入口。所有 npm 命令从仓库根目录运行，脚本资源路径随目录统一更新。

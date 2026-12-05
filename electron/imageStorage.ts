@@ -17,9 +17,9 @@ async function ffmpeg(args: string[]): Promise<string> {
   const { stdout } = await execute(mediaToolPath('ffmpeg'), ['-nostdin', '-v', 'error', '-threads', '1', ...args], { timeout: 120_000, maxBuffer: 256_000, windowsHide: true });
   return stdout.trim();
 }
-async function pixelDigest(file: string): Promise<string> {
+async function pixelDigest(file: string, format = 'rgba'): Promise<string> {
   // 强制 RGBA 后比较尺寸与全部像素；包括透明像素，避免悄悄丢失细节。
-  const digest = await ffmpeg(['-i', file, '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'framemd5', '-']);
+  const digest = await ffmpeg(['-i', file, '-frames:v', '1', '-pix_fmt', format, '-f', 'framemd5', '-']);
   // 容器的时间基准和像素宽高比标记可以不同，只比较像素尺寸、字节数与像素摘要。
   return digest.split(/\r?\n/).filter(line => line.startsWith('#dimensions') || line && !line.startsWith('#')).map(line => line.startsWith('#') ? line : line.split(',').slice(-2).map(value => value.trim()).join(',')).join('\n');
 }
@@ -224,6 +224,65 @@ export async function optimizeProjectImages(folder: string, progress: (done: num
   } catch (error) {
     // 提交前失败可移除本次新文件；日志建立后交给下一次打开/整理继续，旧素材暂留。
     if (!await stat(path.join(folder, journalName)).then(() => true).catch(() => false)) await Promise.all(created.map(file => rm(file, { force: true })));
+    throw error;
+  }
+}
+
+// 用法：关闭应用后调用 convertProjectAvifToPng(项目目录, 进度回调)；同步主文档和恢复快照。
+export async function convertProjectAvifToPng(folder: string, progress: (done: number, total: number) => void = () => undefined): Promise<{ count: number; before: number; after: number }> {
+  const resumed = await finishImageOptimization(folder);
+  if (resumed) return resumed;
+  const root = await realpath(folder), assets = await realpath(path.join(root, 'assets'));
+  if (path.dirname(assets) !== root) throw Error('素材目录无效');
+  const names = (await readdir(assets, { withFileTypes: true })).filter(entry => entry.isFile() && /\.avif$/i.test(entry.name)).map(entry => entry.name);
+  const files = ['project.json', ...(await readdir(path.join(root, 'recovery')).catch(() => [])).filter(name => name.endsWith('.json')).map(name => `recovery/${name}`)];
+  const snapshots = await Promise.all(files.map(async relative => ({ relative, content: await readFile(path.join(root, relative), 'utf8') })));
+  const replacements = new Map<string, string>(), created: string[] = [];
+  let before = 0, after = 0, done = 0;
+  try {
+    for (const name of names) {
+      const source = await realpath(path.join(assets, name));
+      if (path.dirname(source) !== assets) throw Error('AVIF 素材路径无效');
+      const temporary = path.join(assets, `.avif-conversion-${crypto.randomUUID()}.png`);
+      try {
+        // 16 位 RGBA PNG 保留 10 位 AVIF 的解码精度及透明通道。
+        await ffmpeg(['-i', source, '-frames:v', '1', '-pix_fmt', 'rgba64be', '-c:v', 'png', '-compression_level', '9', '-pred', 'mixed', '-y', temporary]);
+        if (await pixelDigest(source, 'rgba64be') !== await pixelDigest(temporary, 'rgba64be')) throw Error(`图片像素校验失败：${name}`);
+        let target = path.join(assets, path.parse(name).name + '.png');
+        try { await copyFile(temporary, target, constants.COPYFILE_EXCL); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          const numbered = await createNumberedImage(assets, name, '.png', destination => copyFile(temporary, destination, constants.COPYFILE_EXCL));
+          target = path.join(assets, numbered);
+        }
+        created.push(target);
+        const relative = `assets/${name}`, replacement = `assets/${path.basename(target)}`;
+        replacements.set(relative, replacement);
+        before += (await stat(source)).size;
+        after += (await stat(target)).size;
+        progress(++done, names.length);
+      } finally { await rm(temporary, { force: true }); }
+    }
+    // 全部文件校验完成后再更新项目引用；期间若应用写入，拒绝提交。
+    for (const snapshot of snapshots) if (await readFile(path.join(root, snapshot.relative), 'utf8') !== snapshot.content) throw Error('项目正在被修改，请关闭应用后重试');
+    if (!replacements.size) return { count: 0, before, after };
+    const updates = snapshots.flatMap(snapshot => {
+      const data = JSON.parse(snapshot.content);
+      let changed = false;
+      for (const asset of data.assets ?? []) {
+        const replacement = replacements.get(asset.path);
+        if (replacement) { asset.path = replacement; asset.name = asset.name.replace(/\.[^.]+$/, '.png'); changed = true; }
+      }
+      if (!changed) return [];
+      data.revision++;
+      return [{ relative: snapshot.relative, content: JSON.stringify(data) }];
+    }).sort((a, b) => Number(a.relative === 'project.json') - Number(b.relative === 'project.json'));
+    const journal: ImageJournal = { updates, obsolete: [...replacements.keys()], count: replacements.size, before, after };
+    await atomicJson(path.join(root, journalName), JSON.stringify(journal));
+    await finishImageOptimization(root);
+    return { count: journal.count, before, after };
+  } catch (error) {
+    if (!await stat(path.join(root, journalName)).then(() => true).catch(() => false)) await Promise.all(created.map(file => rm(file, { force: true })));
     throw error;
   }
 }

@@ -128,6 +128,8 @@ sudo dnf install ./CraftingTable-0.2.0-linux-x86_64.rpm
 
 整理已有项目时，先关闭应用及开发服务，从仓库根目录执行 `node scripts/maintenance/optimize-project-images.mjs "项目目录"` 查看图片数量和体积，添加 `--apply` 执行。整理比较原始 PNG、高压缩 PNG 和两档无损 WebP，仅采用尺寸一致、逐像素 RGBA 相同且体积最小的文件，保留动画、高位深及特殊色彩元数据的原件。脚本逐图显示进度，先同步主文档与恢复快照的素材引用，再移除替换的文件，支持中断恢复。
 
+需要将项目内的 AVIF 素材统一转为 PNG 时，先关闭应用，从仓库根目录执行 `node scripts/maintenance/convert-project-avif-to-png.mjs "项目目录"` 预览，添加 `--apply` 转换。脚本以 16 位 PNG 保留解码像素并更新恢复快照；PNG 通常明显大于 AVIF。
+
 ## 源码构建
 
 需要 **Node.js 22.21+** 和 npm。Windows 与 Linux 应分别安装依赖，Electron 等构建工具包含平台专用二进制文件。

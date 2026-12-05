@@ -6,7 +6,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node
 import path from 'node:path';
 import os from 'node:os';
 import { newDocument } from '../src/core/document';
-import { finishImageOptimization, imagePreview, optimizeProjectImages, storeImage } from './imageStorage';
+import { convertProjectAvifToPng, finishImageOptimization, imagePreview, optimizeProjectImages, storeImage } from './imageStorage';
 vi.mock('./mediaTools', () => ({ mediaToolPath: (name: string) => path.resolve('vendor', `${process.platform === 'win32' ? 'win' : process.platform}-${process.arch}`, name + (process.platform === 'win32' ? '.exe' : '')) }));
 const execute = promisify(execFile), roots: string[] = [];
 const ffmpeg = path.resolve('vendor', `${process.platform === 'win32' ? 'win' : process.platform}-${process.arch}`, 'ffmpeg' + (process.platform === 'win32' ? '.exe' : ''));
@@ -86,6 +86,26 @@ it('离线整理保留历史 AVIF 与 JPEG 的文件、路径和恢复引用', a
   expect((await readFile(avif)).equals(originals[1])).toBe(true);
   expect(JSON.parse(await readFile(path.join(root,'project.json'),'utf8'))).toEqual(doc);
   expect(JSON.parse(await readFile(path.join(root,'recovery/latest.json'),'utf8'))).toEqual(doc);
+});
+it('AVIF 转 PNG 保留 16 位解码像素并同步当前项目与历史快照', async () => {
+  const { root, assets, source } = await fixture();
+  const avif = path.join(assets, 'photo.avif');
+  await execute(ffmpeg, ['-v', 'error', '-i', source, '-vf', 'scale=96:72', '-pix_fmt', 'yuv444p10le', '-c:v', 'libaom-av1', '-cpu-used', '8', '-frames:v', '1', '-y', avif], { windowsHide: true });
+  const doc = newDocument('格式转换'), assetId = crypto.randomUUID();
+  doc.assets.push({ id: assetId, name: 'photo.avif', path: 'assets/photo.avif', kind: 'image', status: 'ready' });
+  for (const relative of ['project.json', 'recovery/latest.json']) await writeFile(path.join(root, relative), JSON.stringify(doc));
+  const digest = async (file: string) => (await execute(ffmpeg, ['-v', 'error', '-i', file, '-frames:v', '1', '-pix_fmt', 'rgba64be', '-f', 'framemd5', '-'])).stdout.split('\n').find(line => line && !line.startsWith('#'))?.split(',').at(-1)?.trim();
+  const original = await digest(avif);
+  expect((await convertProjectAvifToPng(root)).count).toBe(1);
+  const png = path.join(assets, 'photo.png');
+  expect(await digest(png)).toBe(original);
+  for (const relative of ['project.json', 'recovery/latest.json']) {
+    const updated = JSON.parse(await readFile(path.join(root, relative), 'utf8'));
+    expect(updated.assets[0]).toMatchObject({ id: assetId, name: 'photo.png', path: 'assets/photo.png' });
+    expect(updated.revision).toBe(doc.revision + 1);
+  }
+  expect(await readdir(assets)).toEqual(['photo.png']);
+  expect((await convertProjectAvifToPng(root)).count).toBe(0);
 });
 it('事务日志可重复恢复，并在写盘前拒绝越界路径', async () => {
   const { root } = await fixture(), doc = newDocument('恢复测试');

@@ -128,6 +128,8 @@ Canvas previews follow display size, device scale and crop, share decoded images
 
 To optimize an existing project, close the application and development server, then run `node scripts/maintenance/optimize-project-images.mjs "project-folder"` from the repository root to inspect image count and size. Add `--apply` to compare the original PNG, high-compression PNG and two lossless WebP candidates. The smallest file with identical dimensions and decoded RGBA pixels wins. Animated, high bit depth and specially profiled images retain their original files. The script reports progress, updates project and recovery references and resumes interrupted replacements.
 
+To convert a project's AVIF assets to PNG, close the application and run `node scripts/maintenance/convert-project-avif-to-png.mjs "project-folder"` from the repository root to preview the conversion, then add `--apply`. The script preserves decoded pixels in 16-bit PNG files and updates recovery snapshots. PNG files are usually much larger than AVIF files.
+
 ## Build from source
 
 Use **Node.js 22.21+** and npm. Install dependencies separately on Windows and Linux: Electron and several build tools contain platform-specific binaries.
