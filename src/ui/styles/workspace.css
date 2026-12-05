@@ -88,9 +88,9 @@
 .note-layout{display:flex;flex:1;position:relative;min-height:0;min-width:0;overflow:hidden}
 .note-main-panes{display:flex;flex:1;min-width:0;min-height:0;overflow:auto}
 .note-paper{position:relative;flex:1;min-width:240px;overflow:auto;padding:36px var(--note-margin-x,72px) 56px;background:var(--wb-surface);color:var(--wb-foreground)}
-.note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]){display:block;width:100%;max-width:760px;min-height:48px;margin:0 auto 24px;padding:0;border:0;border-radius:0;background:transparent;font-size:28px;font-family:var(--wb-font),sans-serif;font-weight:650;line-height:1.4;box-shadow:none;letter-spacing:0}
+.note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]){display:block;width:100%;max-width:var(--wb-measure);min-height:1.8em;margin:0 auto 28px;padding:0;border:0;border-radius:0;background:transparent;font-size:var(--wb-heading-size);font-family:var(--wb-heading-font);font-weight:var(--wb-heading-weight);line-height:1.4;box-shadow:none;letter-spacing:-.02em}
 .note-paper input.note-title:focus-visible{box-shadow:0 1px var(--wb-primary)}
-.note-text{position:relative;min-height:200px;margin:0 auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.note-text{position:relative;min-height:200px;max-width:var(--wb-measure);margin:0 auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .note-tiptap .ProseMirror{outline:0;box-shadow:none;min-height:240px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:var(--note-line-height,1.8);caret-color:var(--wb-primary)}
 .note-tiptap .ProseMirror p{margin:0 0 .7em}
 .note-tiptap .ProseMirror::selection,.note-tiptap .ProseMirror *::selection{background:var(--wb-selection)}
@@ -134,7 +134,7 @@
 .note-image-tools button{padding:4px 6px;font-size:12px}
 .note-markdown-preview{flex:1;min-width:0;overflow:auto;padding:36px 32px;background:var(--wb-surface);color:var(--wb-foreground)}
 .note-paper>.note-markdown-preview{padding:0;background:transparent;font:inherit}
-.note-markdown-preview article{max-width:760px;margin:auto;line-height:var(--note-line-height,1.8);overflow-wrap:anywhere}
+.note-markdown-preview article{max-width:var(--wb-measure);margin:auto;line-height:var(--note-line-height,1.8);overflow-wrap:anywhere}
 .note-markdown-preview h1,.note-markdown-preview h2,.note-markdown-preview h3{line-height:1.4;margin:1.5em 0 .55em}
 .note-markdown-preview h1{font-size:1.6em}.note-markdown-preview h2{font-size:1.3em}.note-markdown-preview h3{font-size:1.12em}
 .note-markdown-preview p{margin:0 0 .7em}
@@ -209,6 +209,10 @@ html[data-theme$="-dark"] .note-assist{background:var(--wb-surface-alt)}
 .tools-panel .shape-library-filter .shape-search{margin:0;min-width:0;flex:1}
 .tools-panel .tool-tile span:last-child{white-space:normal;line-height:1.25;overflow-wrap:anywhere}
 .canvas-basic-tools{display:flex;align-items:center;gap:4px;margin:0 0 10px;padding-bottom:9px;border-bottom:1px solid var(--wb-border)}
+.canvas-grid-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px;min-height:30px;font-size:12px;cursor:pointer}
+.canvas-grid-toggle>span{display:flex;align-items:center;gap:7px}
+.canvas-grid-toggle input{accent-color:var(--wb-primary);width:14px;height:14px;margin:0}
+.canvas-grid-toggle small{color:var(--wb-muted-foreground);font-size:11px;white-space:nowrap}
 .canvas-basic-tools button{display:flex;align-items:center;justify-content:center;flex:1;gap:5px;font-size:12px;padding:5px}
 .canvas-basic-tools button[aria-pressed=true]{background:var(--wb-secondary);color:var(--wb-foreground);border-color:transparent}
 .canvas-basic-tools button{position:relative}

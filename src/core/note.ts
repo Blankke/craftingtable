@@ -53,7 +53,7 @@ export function migrateLegacyNote(legacy: LegacyNote): Note {
 export function newNote(name: string): Note {
   return {
     id: crypto.randomUUID(), name,
-    typography: { fontFamily: 'Georgia', fontSize: 17, lineHeight: 2, marginX: 72, marginY: 56, ruledSpacing: 34 },
+    typography: { fontFamily: 'theme', fontSize: 17, lineHeight: 2, marginX: 72, marginY: 56, ruledSpacing: 34 },
     document: { type: 'doc', content: [paragraph()] }, annotations: []
   };
 }

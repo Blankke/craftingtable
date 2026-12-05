@@ -85,7 +85,11 @@ Right-click a canvas object to delete, cut, copy, paste, duplicate, copy as an i
 
 Notes and canvas text share a context menu for formatting, paragraphs, links, lists, tables and plain-text paste. Notes also provide search, images, annotations and moving selected content to another note. The top-bar Undo restores both notes together after a move. Use arrow keys to navigate menus, **Shift+F10** to open them and **Esc** to return to editing.
 
-The Notes, Assets and Canvas cards inside a project folder open their corresponding workspace directly. The theme picker shows complete names; the Hello World splash uses a thicker animated outline in the current theme color.
+The Notes, Assets and Canvas cards inside a project folder open their corresponding workspace directly. The Hello World splash uses a thicker animated outline in the current theme color.
+
+The theme picker offers 12 presets: Indigo Mono, Modern Minimal, Soft Pastel, Morandi, Vintage Paper, Dark Studio, Cyberpunk, Nature / Botanical, Bauhaus, Blueprint, Terminal and Art Deco. Each combines light/dark colors, heading and body type, text width, control shapes and a canvas background. Preview each theme’s English name in its actual typeface, switch appearance, favorite a theme or create a custom palette. **Esc** returns focus to the opener. New notes follow the theme; existing notes can opt in through Typography → Body font → Follow theme. Explicit font choices remain intact. Fonts are bundled for offline use; Chinese uses system sans-serif or serif fallbacks.
+
+Indigo Mono and eight other presets use grid lines. Soft Pastel uses dots, Cyberpunk uses crosses, and Modern Minimal has a plain background. Enable **Snap to grid** in the Tools panel to align movement, selection groups, resizing, creation, placement, free connection ends and waypoints to the theme’s grid. The switch starts off and remembers your choice locally. Hold **Alt** while dragging to bypass the grid. Groups keep their relative spacing; object connection points, aspect locks and minimum sizes keep their existing priority. Keyboard nudges and numeric fields remain precise.
 
 | Action | Shortcut |
 | --- | --- |
@@ -151,6 +155,7 @@ On PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`. `dev` ope
 | `node scripts/visual/preview-canvas-controls.mjs` | After building, capture image counts, settings, vertical text, adjustment handles and insertion sorting in light/dark themes at 100%/150%; use `--baseline` before changes. |
 | `npm run profile:performance -- sample` | Profile history memory, layout/color costs and wheel frame times with 300 rich-text objects; results and screenshots go to `test-results/performance/`. |
 | `node scripts/test/profile-first-pan.mjs sample 3` | After building on Windows, measure the splash and first pan three times with 300 mixed objects, 150% scaling and normal GPU settings. Results are in `test-results/first-pan-performance/`. |
+| `node scripts/visual/preview-themes.mjs after --scale=1` | After building, capture all 12 themes, notes, canvas and picker states with contact sheets; repeat with `--scale=1.5`. Uses a Windows photo by default; override with `--photo="D:\photo.jpg"`. |
 | `npm run visual:release` | Reproduce media stability, proportion-lock, icon and splash checks at two scales and themes. |
 | `npm run dist:win` | Build Windows installer and portable EXE on Windows. |
 | `npm run dist:linux` | Build AppImage, DEB and RPM on Linux; requires `binutils` (ar), `rpm`/`rpmbuild` and `xz-utils`. |

@@ -1,3 +1,5 @@
+import { gridBackgroundPosition, gridMoveDelta, gridResizeDelta, selectionGridOrigin, snapToGrid } from '../../core/canvasGrid';
+import { useCanvasPreferencesStore } from './canvasPreferencesStore';
 import { connectionAnchorAt, connectionPoints, connectionIntersectsRect, translatedSelection } from '../../core/connectionGeometry';
 import { applyCanvasTransform, transformGhosts, type CanvasTransformPreview } from '../../core/canvasTransform';
 import { adjustedShape, shapeAdjustmentHandles } from '../../core/shapeGeometry';
@@ -46,7 +48,7 @@ type Gesture =
   | { kind: 'scrub'; mediaId: string; lastPreviewAt: number; node: Konva.Node | null }
   | { kind: 'scale-time'; mediaId: string; x: number; inUs: number; outUs: number; node: Konva.Node | null }
   | { kind: 'trim'; mediaId: string; side: 'in' | 'out'; x: number; inUs: number; outUs: number; pixelsPerSecond: number; durationUs: number; node: Konva.Node | null }
-  | { kind: 'move'; start: Point; ids: string[]; connections: string[] }
+  | { kind: 'move'; start: Point; origin: Point; ids: string[]; connections: string[] }
   | { kind: 'resize'; start: Point; object: CanvasObject; corner: 'nw' | 'ne' | 'sw' | 'se' }
   | { kind: 'shape-adjust'; object: CanvasObject; handle: string }
   | { kind: 'endpoint'; id: string; side: 'from' | 'to'; start: Point }
@@ -313,7 +315,18 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
   onSelect(ids: string[]): void; onTool(tool: Tool): void; onSpacePan(): void; onOpenNote(noteId: string): void; onOpenInspector(tab?: string): void;
 }) {
   const { t } = useLanguage();
-  const { tokens } = useTheme();
+  const { tokens, theme } = useTheme();
+  const gridEnabled = useCanvasPreferencesStore(state => state.snapToGrid);
+  const gridSize = theme.presentation.gridSize;
+  const gridPoint = (point: Point, bypass = false) => gridEnabled && !bypass ? snapToGrid(point, gridSize) : point;
+  const gridAnchor = (point: Point, previous?: Anchor, bypass = false): Anchor => {
+    const anchor = connectionAnchorAt(document, point, previous);
+    // 对象连接点优先于网格，保持连线附着；Alt 只绕过网格。
+    return anchor.kind === 'free' ? { ...anchor, point: gridPoint(point, bypass) } : anchor;
+  };
+  const beginMove = (start: Point, ids: string[], connections: string[]) => {
+    gesture.current = { kind: 'move', start, ids, connections, origin: selectionGridOrigin(document, ids, connections) };
+  };
   const accent = colorToHex(tokens.primary);
   const fg = colorToHex(tokens.foreground);
   const assetsById = useMemo(() => {
@@ -362,10 +375,10 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
   const [connectionFeedback, setConnectionFeedback] = useState<{ point: Point | null; connection?: ProjectDocument['connections'][number] } | null>(null);
   // 新建箭头和端点编辑共用吸附命中、滞回与高亮；预览和松手提交使用同一目标。
   const clearAttachment = () => { attachmentRef.current = undefined; setConnectionFeedback(null); };
-  const snapConnection = (connection: ProjectDocument['connections'][number], side: 'from' | 'to', point: Point, creating = false) => {
+  const snapConnection = (connection: ProjectDocument['connections'][number], side: 'from' | 'to', point: Point, creating = false, bypass = false) => {
     // 自动附着到对象边缘时，和 connectionPoints 使用相同的对端中心，保证高亮与线端重合。
     const toward = resolveAnchor(anchors, connection[side === 'from' ? 'to' : 'from']) ?? point;
-    const anchor = connectionAnchorAt(document, point, attachmentRef.current);
+    const anchor = gridAnchor(point, attachmentRef.current, bypass);
     attachmentRef.current = anchor;
     const preview = { ...connection, [side]: anchor };
     setConnectionFeedback({ point: anchor.kind === 'object' ? resolveAnchor(anchors, anchor, toward) : null, connection: creating ? preview : undefined });
@@ -390,7 +403,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     }
     stage.position(point);
     const canvas = stage.container().closest<HTMLElement>('.canvas');
-    if (canvas) canvas.style.backgroundPosition = `${point.x}px ${point.y}px`;
+    if (canvas) canvas.style.backgroundPosition = gridBackgroundPosition({ ...point, scale: stage.scaleX() }, theme.presentation.grid, gridSize);
   };
   const endPan = (stage: Konva.Stage, active: Extract<Gesture, { kind: 'pan' }>, point: Point) => {
     if (active.frame !== null) cancelAnimationFrame(active.frame);
@@ -405,7 +418,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     previewLine.current?.hide(); previewRect.current?.hide();
     stageRef.current?.position(editor.document.camera);
     const canvas = stageRef.current?.container().closest<HTMLElement>('.canvas');
-    if (canvas) canvas.style.backgroundPosition = `${editor.document.camera.x}px ${editor.document.camera.y}px`;
+    if (canvas) canvas.style.backgroundPosition = gridBackgroundPosition(editor.document.camera, theme.presentation.grid, gridSize);
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel(); };
@@ -413,7 +426,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     const outside = (event: MouseEvent) => { if (gesture.current && !stageRef.current?.container().contains(event.target as Node)) cancel(); };
     addEventListener('keydown', key); addEventListener('mousedown', mouse); addEventListener('mouseup', outside); addEventListener('blur', cancel);
     return () => { removeEventListener('keydown', key); removeEventListener('mousedown', mouse); removeEventListener('mouseup', outside); removeEventListener('blur', cancel); };
-  }, [editor]);
+  }, [editor, theme.presentation.grid, gridSize]);
   const previewLine = useRef<Konva.Line | null>(null);
   const previewRect = useRef<Konva.Rect | null>(null);
   const space = useRef(false);
@@ -459,7 +472,8 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       editor.updateCamera(camera => { camera.x = point.x; camera.y = point.y; });
       return;
     }
-    const end = worldPoint(stage);
+    const rawEnd = worldPoint(stage);
+    const end = rawEnd && (active.kind === 'shape' || active.kind === 'text' || active.kind === 'waypoint' ? gridPoint(rawEnd, pointer.altKey) : rawEnd);
     if (!end) { cancel(); return; }
     if (active.kind === 'move' || active.kind === 'resize') {
       const preview = transformRef.current; setTransformPreview(null);
@@ -471,7 +485,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
     }
     if (active.kind === 'endpoint') {
       if (editor.isPreviewing) {
-        const anchor = connectionAnchorAt(editor.document, end, attached);
+        const anchor = gridAnchor(end, attached, pointer.altKey);
         editor.editConnections([active.id], connection => { connection[active.side] = anchor; }, 'preview');
         editor.commitPreview();
       }
@@ -528,7 +542,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       if (textId) { onSelect([textId]); setEditing({ id: textId }); }
     } else editor.execute(draft => {
       const from: Anchor = active.anchor ?? (active.sourceId ? { kind: 'object', objectId: active.sourceId, ...(active.pointId ? { pointId: active.pointId } : {}) } : { kind: 'free', point: active.start });
-      const to = connectionAnchorAt(document, end, attached);
+      const to = gridAnchor(end, attached, pointer.altKey);
       draft.connections.push({ id: crypto.randomUUID(), from, to, routing: arrowRouting });
     });
     finishTool();
@@ -617,8 +631,8 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         stage.listening(false); if (space.current) onSpacePan(); event.evt.preventDefault(); return;
       }
       const point = worldPoint(stage); if (!point) return;
-      if (tool === 'text') { gesture.current = { kind: 'text', start: point, existing: hit && isTextObject(hit) ? hit.id : undefined }; return; }
-      if (shapeKinds.includes(tool as typeof shapeKinds[number])) { gesture.current = { kind: 'shape', shape: tool as typeof shapeKinds[number], start: point }; return; }
+      if (tool === 'text') { gesture.current = { kind: 'text', start: gridPoint(point, event.evt.altKey), existing: hit && isTextObject(hit) ? hit.id : undefined }; return; }
+      if (shapeKinds.includes(tool as typeof shapeKinds[number])) { gesture.current = { kind: 'shape', shape: tool as typeof shapeKinds[number], start: gridPoint(point, event.evt.altKey) }; return; }
       if (tool === 'select' && event.evt.button === 0) {
         const connectionId = connectionIdFromNode(event.target);
         if (connectionId) {
@@ -630,7 +644,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
           const connections = additive ? selectedConnections.includes(connectionId) ? selectedConnections.filter(id => id !== connectionId) : [...selectedConnections, connectionId] : selectedConnections.includes(connectionId) ? selectedConnections : [connectionId];
           const ids = additive || selectedConnections.includes(connectionId) ? selected : [];
           setSelection(ids, connections);
-          if (connections.includes(connectionId)) gesture.current = { kind: 'move', start: point, ids: [...editor.expandObjectIds(ids)], connections };
+          if (connections.includes(connectionId)) beginMove(point, [...editor.expandObjectIds(ids)], connections);
           return;
         }
       }
@@ -661,14 +675,14 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       const sourceId = objectIdFromNode(event.target);
       const source = document.objects.find(item => item.id === sourceId);
       if (source && tool === 'select' && handleName.startsWith('shape-adjust:')) { gesture.current = { kind: 'shape-adjust', object: source, handle: handleName.slice(13) }; event.evt.preventDefault(); return; }
-      if (source && handleName.startsWith('connection-port:')) { setConnecting(true); gesture.current = { kind: 'arrow', start: point, sourceId, markerId: null, anchor: connectionAnchorAt(document, point) }; return; }
+      if (source && handleName.startsWith('connection-port:')) { setConnecting(true); gesture.current = { kind: 'arrow', start: point, sourceId, markerId: null, anchor: gridAnchor(point, undefined, event.evt.altKey) }; return; }
       if (source && handleName.startsWith('connection-point:')) { setConnecting(true); gesture.current = { kind: 'arrow', start: point, sourceId, markerId: null, pointId: handleName.slice(17) }; return; }
       const noteId = handleName.startsWith('note:') ? handleName.slice(5) : null;
       if (noteId && selected.includes(sourceId!) && useInteractionStore.getState().selectedMarker === noteId) {
         gesture.current = { kind: 'arrow', start: point, sourceId, markerId: noteId }; return;
       }
       if (tool === 'arrow') {
-        setConnecting(true); gesture.current = { kind: 'arrow', start: point, sourceId, markerId: null, anchor: connectionAnchorAt(document, point) }; return;
+        setConnecting(true); gesture.current = { kind: 'arrow', start: point, sourceId, markerId: null, anchor: gridAnchor(point, undefined, event.evt.altKey) }; return;
       }
       if (tool === 'select' && source) {
         if (document.objects.some(object => editor.expandObjectIds(selected.includes(source.id) ? selected : [source.id]).has(object.id) && object.locked)) return;
@@ -678,7 +692,7 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         if (source.kind === 'media' && handleName !== 'media-drag-handle') return;
         const ids = [...editor.expandObjectIds(selected.includes(source.id) ? selected : [source.id])];
         if (!selected.includes(source.id) && !event.evt.shiftKey && !event.evt.ctrlKey) setSelection(ids, []);
-        gesture.current = { kind: 'move', start: point, ids, connections: selected.includes(source.id) ? selectedConnections : [] }; return;
+        beginMove(point, ids, selected.includes(source.id) ? selectedConnections : []); return;
       }
       if (tool === 'select' && event.target === stage) { gesture.current = { kind: 'marquee', start: point }; onSelect([]); }
     }}
@@ -708,11 +722,14 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
       if (active.kind === 'move') {
         const dx = point.x - active.start.x, dy = point.y - active.start.y;
         if (Math.hypot(dx, dy) * document.camera.scale < 3 && !transformRef.current) return;
-        setTransformPreview({ source: document, document: translatedSelection(document, active.ids, active.connections, { x: dx, y: dy }) });
+        const delta = gridEnabled && !event.evt.altKey ? gridMoveDelta(active.origin, { x: dx, y: dy }, gridSize) : { x: dx, y: dy };
+        setTransformPreview({ source: document, document: translatedSelection(document, active.ids, active.connections, delta) });
         return;
       }
       if (active.kind === 'resize') {
-        const resized = resizeFromCorner(active.object, active.corner, point.x - active.start.x, point.y - active.start.y);
+        const rawDelta = { x: point.x - active.start.x, y: point.y - active.start.y };
+        const delta = gridEnabled && !event.evt.altKey ? gridResizeDelta(active.object, active.corner, rawDelta, gridSize) : rawDelta;
+        const resized = resizeFromCorner(active.object, active.corner, delta.x, delta.y);
         setTransformPreview({ source: document, document: { ...document, objects: document.objects.map(object => object.id === resized.id ? resized : object) } }); return;
       }
       if (active.kind === 'crop') {
@@ -761,21 +778,21 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         return;
       }
       if (active.kind === 'waypoint') {
-        editor.editConnections([active.id], connection => { if (connection.waypoints?.[active.index]) connection.waypoints[active.index] = point; }, 'preview');
+        editor.editConnections([active.id], connection => { if (connection.waypoints?.[active.index]) connection.waypoints[active.index] = gridPoint(point, event.evt.altKey); }, 'preview');
         return;
       }
       if (active.kind === 'endpoint') {
         if (Math.hypot(point.x - active.start.x, point.y - active.start.y) * document.camera.scale < 3 && !editor.isPreviewing) return;
         const connection = document.connections.find(item => item.id === active.id);
         if (!connection) return;
-        const preview = snapConnection(connection, active.side, point);
+        const preview = snapConnection(connection, active.side, point, false, event.evt.altKey);
         editor.editConnections([active.id], target => { target[active.side] = preview[active.side]; }, 'preview');
         return;
       }
       if (active.kind === 'brush') { active.points.push(point); previewLine.current?.points(active.points.flatMap(item => [item.x, item.y])); previewLine.current?.show(); previewLine.current?.getLayer()?.batchDraw(); return; }
       if (active.kind === 'arrow') {
         const from: Anchor = active.anchor ?? (active.sourceId ? { kind: 'object', objectId: active.sourceId, ...(active.pointId ? { pointId: active.pointId } : {}) } : { kind: 'free', point: active.start });
-        if (!active.markerId) { snapConnection({ id: 'preview', from, to: { kind: 'free', point }, routing: arrowRouting }, 'to', point, true); return; }
+        if (!active.markerId) { snapConnection({ id: 'preview', from, to: { kind: 'free', point }, routing: arrowRouting }, 'to', point, true, event.evt.altKey); return; }
         previewLine.current?.points([active.start.x, active.start.y, point.x, point.y]);
         previewLine.current?.show(); previewLine.current?.getLayer()?.batchDraw();
         // 从标记拖出批注时，跟随指针显示 220×72 文本框虚影；悬停已有文本对象给出命中反馈。
@@ -785,7 +802,8 @@ export function CanvasStage({ editor, document, viewport, tool, arrowRouting, se
         }
         return;
       }
-      previewRect.current?.setAttrs({ x: Math.min(active.start.x, point.x), y: Math.min(active.start.y, point.y), width: Math.abs(point.x - active.start.x), height: Math.abs(point.y - active.start.y), visible: true });
+      const previewPoint = active.kind === 'shape' || active.kind === 'text' ? gridPoint(point, event.evt.altKey) : point;
+      previewRect.current?.setAttrs({ x: Math.min(active.start.x, previewPoint.x), y: Math.min(active.start.y, previewPoint.y), width: Math.abs(previewPoint.x - active.start.x), height: Math.abs(previewPoint.y - active.start.y), visible: true });
       previewRect.current?.getLayer()?.batchDraw();
     }}
     onMouseUp={event => {

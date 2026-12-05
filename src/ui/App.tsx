@@ -33,6 +33,8 @@ import { useMediaAnalysis } from './media/useMediaAnalysis';
 import { useInteractionStore } from './canvas/interactionStore';
 import { SettingsPanel } from './shared/SettingsPanel';
 import { useLanguage } from './shared/language';
+import { gridBackgroundPosition, snapToGrid } from '../core/canvasGrid';
+import { useCanvasPreferencesStore } from './canvas/canvasPreferencesStore';
 import { useTheme } from './theme/themeStore';
 import { autoTrackColor, colorToHex } from '../core/theme';
 import { ThemePicker } from './theme/ThemePicker';
@@ -48,7 +50,11 @@ function useEditor(editor: Editor): ProjectDocument { return useSyncExternalStor
 
 export function App() {
   const { t } = useLanguage();
-  const { tokens, trackPalette } = useTheme();
+  const { tokens, trackPalette, theme } = useTheme();
+  const gridEnabled = useCanvasPreferencesStore(state => state.snapToGrid);
+  const setGridEnabled = useCanvasPreferencesStore(state => state.setSnapToGrid);
+  const gridSize = theme.presentation.gridSize;
+  const gridPoint = (point: { x: number; y: number }, bypass = false) => gridEnabled && !bypass ? snapToGrid(point, gridSize) : point;
   const ink = colorToHex(tokens.foreground);
   const accent = colorToHex(tokens.primary);
   const [projects, setProjects] = useState<Awaited<ReturnType<typeof api.listProjects>>>([]);
@@ -293,7 +299,7 @@ export function App() {
   }
   async function makeBaseObject(kind: Tool | 'media' | 'image', asset: ProjectDocument['assets'][number] | undefined, position?: { x: number; y: number }): Promise<CanvasObject> {
     const camera = editor.document.camera;
-    const common = { id: crypto.randomUUID(), x: position?.x ?? (100 - camera.x) / camera.scale, y: position?.y ?? (100 - camera.y) / camera.scale, width: 220, height: 90, groupId: null };
+    const common = { id: crypto.randomUUID(), ...(position ?? gridPoint({ x: (100 - camera.x) / camera.scale, y: (100 - camera.y) / camera.scale })), width: 220, height: 90, groupId: null };
     if (kind === 'image' && asset) {
       const size = await api.imageDimensions(asset.path);
       const width = Math.min(400, size.width);
@@ -311,7 +317,7 @@ export function App() {
     try {
       if (kind === 'note') {
         if (!assetId) throw Error('笔记不存在');
-        const target = position ?? { x: (viewport.width / 2 - editor.document.camera.x) / editor.document.camera.scale, y: (viewport.height / 2 - editor.document.camera.y) / editor.document.camera.scale };
+        const target = position ?? gridPoint({ x: (viewport.width / 2 - editor.document.camera.x) / editor.document.camera.scale, y: (viewport.height / 2 - editor.document.camera.y) / editor.document.camera.scale });
         const id = editor.addNoteObject(assetId, target);
         setSelected([id]); setTool('select'); return;
       }
@@ -320,9 +326,9 @@ export function App() {
       editor.addObject(object); setSelected([object.id]); setTool('select');
     } catch (error) { alert('无法放入素材：' + String(error)); }
   }
-  const canvasPoint = (x: number, y: number) => {
+  const canvasPoint = (x: number, y: number, bypass = false) => {
     const rect = canvasRef.current!.getBoundingClientRect(), camera = editor.document.camera;
-    return { x: (x - rect.left - camera.x) / camera.scale, y: (y - rect.top - camera.y) / camera.scale };
+    return gridPoint({ x: (x - rect.left - camera.x) / camera.scale, y: (y - rect.top - camera.y) / camera.scale }, bypass);
   };
   function beginPlacement(event: React.PointerEvent, kind: Tool | 'media' | 'image' | 'note', assetId?: string) {
     if (event.button !== 0) return;
@@ -350,7 +356,7 @@ export function App() {
       if (!item.moved) return;
       const rect = canvasRef.current?.getBoundingClientRect();
       if (rect && item.object && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
-        setPlacementGhost({ ...item.object, ...canvasPoint(event.clientX, event.clientY) });
+        setPlacementGhost({ ...item.object, ...canvasPoint(event.clientX, event.clientY, event.altKey) });
         setDropPreview(null);
         return;
       }
@@ -367,7 +373,7 @@ export function App() {
       suppressClick.current = true;
       const rect = canvasRef.current?.getBoundingClientRect();
       if (rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
-        const point = canvasPoint(event.clientX, event.clientY);
+        const point = canvasPoint(event.clientX, event.clientY, event.altKey);
         void item.ready.then(object => {
           if (activeEditor.current !== editor) return;
           editor.addObject({ ...object, ...point });
@@ -379,19 +385,19 @@ export function App() {
     addEventListener('pointerdown', resetClick, true); addEventListener('click', consumeClick, true);
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', cancel); addEventListener('mousedown', down); addEventListener('keydown', key); addEventListener('blur', cancel);
     return () => { removeEventListener('pointerdown', resetClick, true); removeEventListener('click', consumeClick, true); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel); removeEventListener('mousedown', down); removeEventListener('keydown', key); removeEventListener('blur', cancel); };
-  }, [editor]);
+  }, [editor, gridEnabled, gridSize]);
   async function dropItem(event: React.DragEvent<HTMLElement>) {
     event.preventDefault(); setDropPreview(null); externalDrag.current = false;
     if (cancelledDrop.current || importing) return;
     const files = Array.from(event.dataTransfer.files);
     const text = event.dataTransfer.getData('text/plain');
-    const position = canvasPoint(event.clientX, event.clientY);
+    const position = canvasPoint(event.clientX, event.clientY, event.altKey);
     setImporting(true);
     try {
       const result = files.length ? await api.importDroppedFiles(files) : text ? { assets: [await api.createTextAsset({ name: '拖入文字', content: text })], errors: [] } : { assets: [], errors: [] };
       const objects: CanvasObject[] = [];
       for (const [index, asset] of result.assets.entries()) {
-        try { objects.push(await makeObject(asset.kind === 'image' ? 'image' : asset.kind === 'text' ? 'text' : 'media', asset, { x: position.x + index * 28, y: position.y + index * 110 })); }
+        try { objects.push(await makeObject(asset.kind === 'image' ? 'image' : asset.kind === 'text' ? 'text' : 'media', asset, gridPoint({ x: position.x + index * 28, y: position.y + index * 110 }, event.altKey))); }
         catch (error) { result.errors.push({ name: asset.name, message: String(error) }); }
       }
       if (activeEditor.current !== editor) return;
@@ -447,10 +453,10 @@ export function App() {
       const rect = canvasRef.current!.getBoundingClientRect(), pointer = lastCanvasPointer.current;
       const camera = editor.document.camera;
       const inside = pointer && pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom;
-      return {
+      return gridPoint({
         x: inside ? (pointer.x - rect.left - camera.x) / camera.scale : (rect.width / 2 - camera.x) / camera.scale - CANVAS_TEXT_WIDTH / 2,
         y: inside ? (pointer.y - rect.top - camera.y) / camera.scale : (rect.height / 2 - camera.y) / camera.scale
-      };
+      });
     };
     const pasteImages = async (files: File[], position: { x: number; y: number }) => {
       setImporting(true);
@@ -460,7 +466,7 @@ export function App() {
         const objects: CanvasObject[] = [];
         for (const [index, asset] of result.assets.entries()) {
           if (asset.kind !== 'image') continue;
-          try { objects.push(await makeObject('image', asset, { x: position.x + index * 24, y: position.y + index * 24 })); }
+          try { objects.push(await makeObject('image', asset, gridPoint({ x: position.x + index * 24, y: position.y + index * 24 }))); }
           catch (error) { result.errors.push({ name: asset.name, message: String(error) }); }
         }
         if (activeEditor.current !== editor) return;
@@ -492,7 +498,7 @@ export function App() {
     };
     addEventListener('pointermove', trackPointer); addEventListener('copy', copy); addEventListener('cut', copy); addEventListener('paste', paste);
     return () => { removeEventListener('pointermove', trackPointer); removeEventListener('copy', copy); removeEventListener('cut', copy); removeEventListener('paste', paste); };
-  }, [editor, folder, mode, selected, selectedConnections, creating, themeOpen, ink]);
+  }, [editor, folder, mode, selected, selectedConnections, creating, themeOpen, ink, gridEnabled, gridSize]);
   const settings = <SettingsPanel onRootChange={refreshProjects} />;
   const themeButton = <button type="button" className="nav-icon-button" aria-label={t('主题', 'Themes')} title={t('主题', 'Themes')} onClick={() => setThemeOpen(true)}><WorkbenchIcon name="palette" size={16} /><span>{t('主题', 'Themes')}</span></button>;
   const themeToggle = <ThemeToggle />;
@@ -561,7 +567,7 @@ export function App() {
     </nav>
   </header>{mode === 'notes' && currentNote ? <NotesWorkspace notes={document.notes} activeId={currentNote.id} openIds={openNoteIds} onOpen={id => openNote(id)} onClose={closeNote} onCreate={createNote} onDuplicate={id => openNote(editor.duplicateNote(id))} onDelete={id => { editor.deleteNote(id); closeNote(id); }}>
     <Suspense fallback={<div className="note-paper">{t('正在打开笔记…', 'Opening note…')}</div>}><NoteEditor searchTarget={searchTarget?.kind === 'note' && searchTarget.id === currentNote.id ? searchTarget : null} onSearchHandled={() => setSearchTarget(null)} key={currentNote.id} note={currentNote} assets={document.assets} notes={document.notes} onOpenNote={openNote} initialReadMode={readingNoteId === currentNote.id} onRename={(name, references) => editor.renameNote(currentNote.id, name, references)} onChange={change => editor.updateNote(currentNote.id, change)} onImportImages={importNoteImages} onMoveSelection={(targetId, remaining, selected) => editor.moveNoteSelection(currentNote.id, targetId, remaining, selected)} /></Suspense>
-  </NotesWorkspace> : <div className="workspace"><section ref={canvasRef} className="canvas" data-placement-preview={placementGhost?.kind} data-selected={selected.join(',')} style={{ backgroundSize: `${24 * document.camera.scale}px ${24 * document.camera.scale}px`, backgroundPosition: `${document.camera.x}px ${document.camera.y}px` }} onDragEnter={() => { if (!externalDrag.current) cancelledDrop.current = false; externalDrag.current = true; }} onDragOver={event => { event.preventDefault(); if (event.buttons & 2) { cancelledDrop.current = true; setDropPreview(null); } event.dataTransfer.dropEffect = cancelledDrop.current ? 'none' : 'copy'; if (!cancelledDrop.current) setDropPreview({ x: event.clientX, y: event.clientY, label: '松开放入素材' }); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setDropPreview(null); externalDrag.current = false; } }} onDrop={dropItem}>
+  </NotesWorkspace> : <div className="workspace"><section ref={canvasRef} className="canvas" data-placement-preview={placementGhost?.kind} data-selected={selected.join(',')} style={{ backgroundSize: `calc(var(--wb-grid-size) * ${document.camera.scale}) calc(var(--wb-grid-size) * ${document.camera.scale})`, backgroundPosition: gridBackgroundPosition(document.camera, theme.presentation.grid, gridSize) }} onDragEnter={() => { if (!externalDrag.current) cancelledDrop.current = false; externalDrag.current = true; }} onDragOver={event => { event.preventDefault(); if (event.buttons & 2) { cancelledDrop.current = true; setDropPreview(null); } event.dataTransfer.dropEffect = cancelledDrop.current ? 'none' : 'copy'; if (!cancelledDrop.current) setDropPreview({ x: event.clientX, y: event.clientY, label: '松开放入素材' }); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) { setDropPreview(null); externalDrag.current = false; } }} onDrop={dropItem}>
     <CanvasStage editor={editor} document={document} viewport={viewport} tool={tool} arrowRouting={arrowRouting} selected={selected} trimMode={trimMode} analysis={analysis} onSelect={setSelected} onTool={setTool} onSpacePan={() => { spacePanUsed.current = true; }} onOpenNote={id => openNote(id, true)} placementGhost={placementGhost} onOpenInspector={(tab = '样式') => { setInspectorTab(tab); setInspectorRequested(value => value + 1); }}/>
     {importing && <div className="import-status" role="status">正在导入素材…</div>}
   </section><WorkspaceDock tools={<><div className="canvas-basic-tools">
@@ -578,6 +584,7 @@ export function App() {
       </button>;
     })}
   </div>{toolPersistent && <p id="persistent-tool-hint" className="tool-persistent-hint" role="status">{t('持续使用 · Esc 退出', 'Keep using · Esc to exit')}</p>}{tool === 'arrow' && <label className="arrow-routing">{t('路径', 'Path')}<select aria-label={t('箭头路径', 'Arrow path')} value={arrowRouting} onChange={event => setArrowRouting(event.target.value as 'straight' | 'elbow')}><option value="straight">{t('直线', 'Straight')}</option><option value="elbow">{t('折线', 'Elbow')}</option></select></label>}
+    <label className="canvas-grid-toggle" title={t('拖动时按住 Alt 临时取消网格吸附', 'Hold Alt while dragging to bypass the grid')}><span><input type="checkbox" aria-label={t('吸附网格', 'Snap to grid')} checked={gridEnabled} onChange={event => setGridEnabled(event.target.checked)} />{t('吸附网格', 'Snap to grid')}</span><small>{gridSize} px · Alt</small></label>
     <ShapeLibrary tool={tool} onSelect={kind => { if (!suppressClick.current) chooseTool(kind); }} onAdd={kind => { void addObject(kind); }} onDrag={beginPlacement} /></>}
   library={<><button onClick={importAssets}>+ 导入素材</button><TextAssetCreator onCreate={createTextAsset}/><MediaTaskList document={document} analysis={analysis} onCancel={taskId => { void api.cancelTask(taskId); }} onRetry={retryAnalysis}/><AssetLibrary searchTarget={searchTarget?.kind === 'asset' ? searchTarget : null} onSearchHandled={() => setSearchTarget(null)} assets={document.assets} notes={document.notes} noteReferences={noteReferences} canvasReferences={canvasReferences} lockedReferences={lockedReferences} processingAssetIds={processingAssetIds} failedAssetIds={failedAssetIds} onPlace={beginPlacement} onAdd={addObject} onRelink={relinkAsset} onReveal={path => api.revealAsset(path)} onRemove={removeLibraryAsset} onOpenNote={id => { if (!suppressClick.current) openNote(id); }} onAddNote={id => { void addObject('note', id); }} onPlaceNote={(event, id) => beginPlacement(event, 'note', id)} onDuplicateNote={id => openNote(editor.duplicateNote(id))} onRemoveNote={id => { editor.deleteNote(id); closeNote(id); }}/></>}
   inspector={mergedInspector} autoOpenProperties={!!selectedMedia} propertiesRequest={inspectorRequested} libraryRequest={libraryRequested}/>

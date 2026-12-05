@@ -1,0 +1,53 @@
+/* 主题画廊：稳定的操作字体承载选择，缩略纸面承载各主题的真实视觉。 */
+.theme-picker{width:min(1160px,calc(100vw - 48px));max-width:none;max-height:calc(100dvh - 48px);margin:auto;padding:0;border:0;border-radius:16px;background:var(--wb-surface);color:var(--wb-foreground);font:14px "Geist","Microsoft YaHei",sans-serif;box-shadow:0 24px 80px #0005;overflow:hidden}
+.theme-picker[open]{display:flex;flex-direction:column}
+.theme-picker::backdrop{background:rgb(12 18 28 / .48)}
+.theme-picker-head{height:auto;flex:none;align-items:flex-start;justify-content:space-between;padding:24px 28px 16px;border:0;background:transparent}
+.theme-picker-head h2{margin:0;font-size:22px;font-weight:700;line-height:1.35;letter-spacing:-.02em}
+.theme-picker-head p{margin:7px 0 0;color:var(--wb-muted-foreground);font-size:13px}
+.theme-close{display:grid;place-items:center;width:34px;height:34px;padding:0;flex:none}
+.theme-picker-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 28px 18px;flex:none;border-bottom:1px solid var(--wb-border)}
+.theme-mode-switch{display:flex;padding:3px;gap:2px;background:var(--wb-secondary);border-radius:8px}
+.theme-mode-switch button{display:flex;align-items:center;gap:7px;min-height:30px;padding:5px 12px;font-size:12px;border-radius:5px;color:var(--wb-muted-foreground)}
+.theme-mode-switch button[aria-pressed=true]{background:var(--wb-surface);border-color:transparent;color:var(--wb-foreground);box-shadow:0 1px 3px #0001}
+.theme-create{display:flex;align-items:center;gap:6px;font-size:12px}
+.theme-picker-body{overflow:auto;min-height:0;padding:22px 28px 24px;scrollbar-gutter:stable}
+.theme-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 16px}
+.theme-card{min-width:0;border:1px solid var(--wb-border);border-radius:12px;overflow:hidden;background:var(--wb-surface);position:relative}
+.theme-card.active{border-color:var(--wb-primary);outline:1px solid var(--wb-primary)}
+.theme-card:has(.theme-select:hover){border-color:var(--wb-muted-foreground)}
+.theme-card.active:has(.theme-select:hover){border-color:var(--wb-primary)}
+.theme-picker .theme-select{display:flex;flex-direction:column;gap:0;width:100%;padding:0;border:0;border-radius:0;background:transparent;color:var(--wb-foreground);text-align:left;transform:none}
+.theme-picker .theme-select:focus-visible{outline:2px solid var(--wb-ring);outline-offset:-3px;box-shadow:none}
+.theme-card-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:12px 13px 6px}
+.theme-card-meta b{font-size:14px;line-height:1.5;overflow-wrap:anywhere;min-width:0}
+.theme-card-meta svg{flex:none;color:var(--wb-primary)}
+.theme-card-footer{display:flex;align-items:center;gap:8px;padding:3px 10px 8px 13px;min-width:0}
+.theme-swatches{display:flex;gap:3px;flex:none}
+.theme-swatches i{display:block;width:10px;height:10px;border-radius:50%;outline:1px solid rgb(0 0 0 / .08);outline-offset:-1px}
+.theme-font-label{font-size:10px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wb-muted-foreground)}
+.theme-picker .theme-fav{display:grid;place-items:center;margin-left:auto;flex:none;width:30px;min-height:30px;padding:0;border:0;background:transparent;color:var(--wb-muted-foreground)}
+.theme-picker .theme-fav[aria-pressed=true]{color:var(--wb-primary)}
+.theme-picker .theme-fav:hover{background:var(--wb-hover)}
+.theme-picker-footer{display:flex;justify-content:space-between;align-items:center;gap:16px;flex:none;padding:12px 28px;border-top:1px solid var(--wb-border);font-size:12px;color:var(--wb-muted-foreground)}
+.theme-picker-footer button{padding-inline:22px;background:var(--wb-primary);color:var(--wb-primary-foreground);font-weight:600;border-radius:7px}
+.custom-theme-form{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px;padding:14px;background:var(--wb-surface-alt);border-radius:8px}
+.custom-theme-form label{display:flex;align-items:center;gap:8px}
+.custom-theme-form input[type=color]{width:36px;height:30px;border:0;padding:0}
+/* 缩略纸面使用真实标题字形、中文衬线回退和主题圆角。 */
+.theme-preview{width:100%;height:148px;overflow:hidden;color:var(--wb-foreground);background:var(--wb-background);font-family:var(--wb-font);border-bottom:1px solid var(--wb-border);pointer-events:none}
+.theme-preview-bar{height:27px;display:flex;align-items:center;justify-content:space-between;padding:0 11px;border-bottom:1px solid var(--wb-border);background:var(--wb-surface);font-size:8px;font-weight:700}
+.preview-mode{padding:1px 6px;border-radius:var(--wb-radius);background:var(--wb-selection);color:var(--wb-primary)}
+.theme-preview-workspace{display:flex;height:121px;gap:9px;padding:12px 10px;background-image:radial-gradient(var(--wb-grid) 1px,transparent 1px);background-size:12px 12px}
+.theme-preview-paper{flex:1;min-width:0;display:flex;flex-direction:column;padding:11px 10px 7px;border-radius:calc(var(--wb-radius) / 2);background:var(--wb-surface)}
+.preview-title{font:var(--wb-heading-weight) 18px/1.15 var(--wb-heading-font);letter-spacing:-.025em;overflow-wrap:anywhere;text-wrap:balance}
+.preview-subtitle{font:11px/1.8 var(--wb-reading-font);margin-top:4px;white-space:nowrap}
+.preview-copy{font:8px/1.6 var(--wb-reading-font);color:var(--wb-muted-foreground);margin-top:3px;white-space:nowrap}
+.preview-rule{height:1px;background:var(--wb-border);margin-top:auto}
+.theme-preview-tools{display:flex;flex-direction:column;align-items:center;gap:6px;width:24px;flex:none}
+.preview-tool{display:grid;place-items:center;width:24px;height:23px;border-radius:var(--wb-radius);font-size:9px;background:var(--wb-surface)}
+.preview-tool.selected{background:var(--wb-primary);color:var(--wb-primary-foreground)}
+.preview-color{width:12px;height:12px;border-radius:50%;background:var(--wb-accent);border:1px solid var(--wb-border)}
+@media(max-width:1000px){.theme-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:720px){.theme-picker{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}.theme-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.theme-picker-head,.theme-picker-toolbar,.theme-picker-body,.theme-picker-footer{padding-inline:18px}}
+@media(max-width:460px){.theme-grid{grid-template-columns:1fr}.theme-picker-toolbar{align-items:flex-start;flex-direction:column}.theme-picker-head h2{font-size:19px}}

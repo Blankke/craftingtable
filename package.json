@@ -103,6 +103,7 @@
         "to": "vendor",
         "filter": [
           "*.txt",
+          "fonts/*.txt",
           "LICENSE"
         ]
       }

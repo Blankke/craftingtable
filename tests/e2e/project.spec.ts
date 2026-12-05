@@ -98,7 +98,11 @@ test('项目创建后画布对象能保存并重开', async () => {
     await expect(page.locator('.canvas')).toBeVisible();
     await page.getByRole('button', { name: '矩形', exact: true }).dblclick();
     // 中键平移后，网格与画布对象使用同一相机偏移，并一同写入项目。
-    await expect(page.locator('.canvas')).toHaveCSS('background-position', '0px 0px, 0px 0px');
+    const expectGrid = async (property: 'background-position' | 'background-size', value: string) => {
+      // 网格主题可以是一层点阵或两层线条；核对所有图层随相机移动与缩放。
+      await expect.poll(() => page.locator('.canvas').evaluate((el, property) => [...new Set(getComputedStyle(el).getPropertyValue(property).split(',').map(value => value.trim()))], property)).toEqual([value]);
+    };
+    await expectGrid('background-position', '0px 0px');
     await page.locator('.canvas').evaluate(element => {
       const events: { type: string; x: number; y: number; buttons: number; button: number }[] = [];
       (window as Window & { panEvents?: typeof events }).panEvents = events;
@@ -114,12 +118,12 @@ test('项目创建后画布对象能保存并重开', async () => {
     await page.mouse.up({ button: 'middle' });
     const panEvents = await page.evaluate(() => (window as Window & { panEvents?: { type: string; x: number; y: number; buttons: number; button: number }[] }).panEvents ?? []);
     expect(panEvents.find(event => event.type === 'mousedown' && event.button === 1), JSON.stringify(panEvents)).toMatchObject({ x: 700, y: 450 });
-    await expect(page.locator('.canvas'), JSON.stringify(panEvents)).toHaveCSS('background-position', '50px 20px, 50px 20px');
+    await expectGrid('background-position', '50px 20px');
     // Ctrl + 滚轮改变相机比例时，背景网格和对象保持同一缩放尺度。
     await page.keyboard.down('Control');
     await page.mouse.wheel(0, -100);
     await page.keyboard.up('Control');
-    await expect(page.locator('.canvas')).toHaveCSS('background-size', '26.4px 26.4px, 26.4px 26.4px');
+    await expectGrid('background-size', '26.4px 26.4px');
     await page.getByRole('button', { name: '箭头', exact: true }).click();
     await page.locator('header button').first().click();
     await expect(page.locator('.home')).toBeVisible();
@@ -133,7 +137,7 @@ test('项目创建后画布对象能保存并重开', async () => {
     await page.getByRole('button', { name: '端到端项目' }).click();
     await expect(page.locator('.canvas')).toBeVisible();
     await expect(page.locator('header strong')).toHaveText('端到端项目');
-    await expect(page.locator('.canvas')).toHaveCSS('background-size', '26.4px 26.4px, 26.4px 26.4px');
+    await expectGrid('background-size', '26.4px 26.4px');
     await expect(page.locator('.canvas')).toHaveAttribute('data-selected', '');
     await expect(page.getByRole('button', { name: '选择' })).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', { name: '矩形', exact: true }).dblclick();

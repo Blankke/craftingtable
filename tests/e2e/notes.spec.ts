@@ -32,7 +32,7 @@ test('笔记输入、浮动菜单批注、图片与标签恢复', async () => {
     // “排版”组默认收起，点击后显示字体、字号、行距和版心；版心调整会让正文列同步收窄。
     const startGroup = page.locator('.note-start-group');
     await page.getByRole('button', { name: '排版' }).click();
-    const fontControl = startGroup.locator('select');
+    const fontControl = startGroup.getByLabel('字体', { exact: true });
     const sizeControl = startGroup.locator('input[type=number]').nth(0);
     const marginControl = startGroup.locator('input[type=number]').nth(2);
     await expect(fontControl).toHaveValue('');
@@ -43,7 +43,7 @@ test('笔记输入、浮动菜单批注、图片与标签恢复', async () => {
     await page.getByRole('button', { name: '关闭排版', exact: true }).click();
     await body.press('Control+A');
     await page.getByRole('button', { name: '排版', exact: true }).click();
-    await expect(fontControl).toHaveValue('Georgia');
+    await expect(fontControl).toHaveValue('theme');
     await expect(sizeControl).toHaveValue('17');
     await page.getByRole('button', { name: '关闭排版', exact: true }).click();
     // Markdown 源标记保留在编辑正文中，分屏预览再按 Markdown 语义排版。

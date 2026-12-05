@@ -3,8 +3,11 @@ import { createRoot } from 'react-dom/client';
 import './ui/theme/themeStore';
 import { App } from './ui/App';
 import { SplashScreen } from './ui/home/SplashScreen';
+import './ui/styles/themeFonts.css';
 import './ui/styles/style.css';
 import './ui/styles/workspace.css';
+import './ui/styles/themePresets.css';
+import './ui/styles/themePicker.css';
 import './ui/home/vendor/glassFolder.css';
 
 const root = document.getElementById('root')!;

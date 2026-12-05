@@ -1,7 +1,7 @@
 // 用法：useTheme() 读取当前主题与模式；store 变更时自动把 Token 写入 CSS 变量。
 // 主题/模式/收藏/自定义持久化到 localStorage（键 workbench-theme）。
 import { create } from 'zustand';
-import { defaultThemeId, themeById, themes, type ColorTokens, type Theme, type ModeTokens } from '../../core/theme';
+import { defaultThemeId, themeById, themes, themeSchema, type ColorTokens, type Theme } from '../../core/theme';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -30,13 +30,17 @@ function loadSaved(): Pick<ThemeState, 'activeThemeId' | 'mode' | 'forceMotion' 
     const raw = localStorage.getItem(storageKey);
     if (!raw) return { activeThemeId: defaultThemeId, mode: 'light', forceMotion: false, favorites: [], customThemes: [], customColors: [] };
     const parsed = JSON.parse(raw) as Partial<ReturnType<typeof loadSaved>>;
-    const themeIds = new Set([...themes.map(theme => theme.id), ...(parsed.customThemes ?? []).map(theme => theme.id)]);
+    // 从持久化边界统一补齐版式字段，损坏的单个自定义主题不影响内置主题。
+    const customThemes = (Array.isArray(parsed.customThemes) ? parsed.customThemes : []).flatMap(value => {
+      const result = themeSchema.safeParse(value); return result.success ? [result.data] : [];
+    });
+    const themeIds = new Set([...themes.map(theme => theme.id), ...customThemes.map(theme => theme.id)]);
     return {
       activeThemeId: parsed.activeThemeId && themeIds.has(parsed.activeThemeId) ? parsed.activeThemeId : defaultThemeId,
       mode: parsed.mode === 'dark' ? 'dark' : 'light',
       forceMotion: parsed.forceMotion === true,
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(themeIds.has.bind(themeIds)) : [],
-      customThemes: Array.isArray(parsed.customThemes) ? parsed.customThemes : [],
+      customThemes,
       customColors: Array.isArray(parsed.customColors) ? parsed.customColors : []
     };
   } catch {
@@ -51,16 +55,26 @@ const tokenVarMap: Record<keyof ColorTokens, string> = {
   surface: '--wb-surface', surfaceAlt: '--wb-surface-alt', input: '--wb-input', selection: '--wb-selection', hover: '--wb-hover', grid: '--wb-grid'
 };
 
+/** 缩略预览与实际工作区使用同一份变量，避免主题预览与应用后的效果脱节。 */
+export function themeCssVariables(theme: Theme, mode: ThemeMode): Record<string, string> {
+  const p = theme.presentation;
+  const variables: Record<string, string> = {
+    '--wb-radius': theme.radius, '--wb-font': theme.fontFamily, '--wb-base-font-size': `${theme.baseFontSize}px`,
+    '--wb-heading-font': p.headingFont, '--wb-reading-font': p.readingFont,
+    '--wb-heading-size': `${p.headingSize}px`, '--wb-heading-weight': String(p.headingWeight), '--wb-measure': `${p.measure}px`, '--wb-grid-size': `${p.gridSize}px`
+  };
+  for (const [token, variable] of Object.entries(tokenVarMap)) variables[variable] = theme[mode].tokens[token as keyof ColorTokens];
+  theme[mode].trackPalette.forEach((color, index) => { variables[`--wb-track-${index + 1}`] = color; });
+  return variables;
+}
+
 export function applyCssVars(theme: Theme, mode: ThemeMode): void {
   const root = document.documentElement;
-  const active = theme[mode];
-  root.style.setProperty('--wb-radius', theme.radius);
-  root.style.setProperty('--wb-font', theme.fontFamily);
-  root.style.setProperty('--wb-base-font-size', `${theme.baseFontSize}px`);
-  for (const [token, variable] of Object.entries(tokenVarMap)) root.style.setProperty(variable, active.tokens[token as keyof ColorTokens]);
-  active.trackPalette.forEach((color, index) => root.style.setProperty(`--wb-track-${index + 1}`, color));
+  for (const [variable, value] of Object.entries(themeCssVariables(theme, mode))) root.style.setProperty(variable, value);
   root.style.colorScheme = mode;
   root.dataset.theme = `${theme.id}-${mode}`;
+  root.dataset.themeStyle = theme.presentation.style;
+  root.dataset.themeGrid = theme.presentation.grid;
 }
 
 function resolveTheme(id: string, customThemes: Theme[]): Theme {

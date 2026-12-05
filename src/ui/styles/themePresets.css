@@ -1,0 +1,65 @@
+/* 主题版式只作用于工作区与页面标题，用户显式设置的正文格式保持优先。 */
+::selection{background:var(--wb-selection);color:var(--wb-foreground)}
+*{scrollbar-color:color-mix(in srgb,var(--wb-foreground) 30%,var(--wb-surface)) var(--wb-surface)}
+:root{--wb-heading-font:"Geist","Microsoft YaHei",sans-serif;--wb-reading-font:"Geist","Microsoft YaHei",sans-serif;--wb-heading-size:30px;--wb-heading-weight:700;--wb-measure:760px;--wb-grid-size:24px}
+.workspace-header-center strong{font-family:var(--wb-heading-font);font-weight:var(--wb-heading-weight)}
+.dock-section-header h3{font-size:12px;letter-spacing:.015em}
+.view-rail>button:not(.editor-icon-button),.tool-tile{border-radius:calc(var(--wb-radius) * .75)}
+.note-tiptap :is(h1,h2,h3),.note-markdown-preview :is(h1,h2,h3){font-family:var(--wb-heading-font);font-weight:var(--wb-heading-weight);text-wrap:pretty}
+/* 九套主题使用线网格，柔彩保留点阵、赛博保留十字，极简保留干净底面。 */
+html .canvas{background-image:linear-gradient(var(--wb-grid) 1px,transparent 1px),linear-gradient(90deg,var(--wb-grid) 1px,transparent 1px);background-size:var(--wb-grid-size) var(--wb-grid-size)}
+html[data-theme-grid=dots] .canvas,.theme-preview[data-theme-grid=dots] .theme-preview-workspace{background-image:radial-gradient(var(--wb-grid) 1px,transparent 1px)}
+html[data-theme-grid=none] .canvas,.theme-preview[data-theme-grid=none] .theme-preview-workspace{background-image:none}
+html[data-theme-grid=cross] .canvas,.theme-preview[data-theme-grid=cross] .theme-preview-workspace{background-image:radial-gradient(ellipse 4px 1px at center,var(--wb-grid) 95%,transparent 100%),radial-gradient(ellipse 1px 4px at center,var(--wb-grid) 95%,transparent 100%)}
+.theme-preview[data-theme-grid=lines] .theme-preview-workspace{background-image:linear-gradient(var(--wb-grid) 1px,transparent 1px),linear-gradient(90deg,var(--wb-grid) 1px,transparent 1px)}
+/* 极简以留白和下划线区分层级，控件位置保持熟悉。 */
+html[data-theme-style=minimal] .view-rail{background:var(--wb-surface)}
+html[data-theme-style=minimal] .view-rail>button[aria-pressed=true]{background:transparent;border-color:transparent;border-bottom-color:var(--wb-foreground);border-radius:0}
+html[data-theme-style=minimal] .note-paper input.note-title{letter-spacing:-.035em}
+/* 柔彩用宽松工具间距和圆润选中面；莫兰迪用更窄的阅读版心。 */
+html[data-theme-style=pastel] .dock-section-header{flex-basis:42px}
+html[data-theme-style=pastel] .view-rail{height:48px}
+html[data-theme-style=pastel] .note-paper{padding-top:44px}
+html[data-theme-style=editorial] .note-paper{padding-top:48px}
+html[data-theme-style=editorial] .dock-section-header{background:var(--wb-surface-alt)}
+/* 旧纸以书籍标题细线和偏暖页底建立身份，避免装饰纹理干扰阅读。 */
+html[data-theme-style=paper] .note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]),.theme-preview[data-theme-style=paper] .preview-title{border-bottom:1px solid var(--wb-border);padding-bottom:12px}
+.theme-preview[data-theme-style=paper] .preview-title{padding-bottom:3px}
+html[data-theme-style=paper] .mode-switch,html[data-theme-style=paper] .mode-switch-indicator{border-radius:4px}
+/* 影棚的数字、状态和控制区更紧凑，画布维持中性以方便观察素材。 */
+html[data-theme-style=studio] .dock-section-header{flex-basis:34px;background:var(--wb-surface-alt)}
+html[data-theme-style=studio] .view-rail{height:40px}
+html[data-theme-style=studio] .note-paper{padding-top:30px}
+html[data-theme-style=studio] .workspace-header{height:52px}
+/* 赛博仅在工作区边界加入青紫细线，不给正文增加光晕。 */
+html[data-theme-style=neon] .workspace-header,.theme-preview[data-theme-style=neon] .theme-preview-bar{border-bottom-color:var(--wb-primary)}
+html[data-theme-style=neon] .view-rail{background:var(--wb-accent)}
+html[data-theme-style=neon] .mode-switch,html[data-theme-style=neon] .mode-switch-indicator{border-radius:2px}
+html[data-theme-style=neon] .note-paper input.note-title{letter-spacing:-.03em}
+/* 植物：宽松纸面与圆润操作区，衬线仅用于阅读层。 */
+html[data-theme-style=botanical] .note-paper{padding-top:46px}
+html[data-theme-style=botanical] .dock-section-header{flex-basis:42px}
+html[data-theme-style=botanical] .view-rail{background:var(--wb-accent)}
+/* 包豪斯：几何字重、原色分工、方整的操作框架。 */
+html[data-theme-style=bauhaus] .workspace-header,.theme-preview[data-theme-style=bauhaus] .theme-preview-bar{border-bottom:3px solid var(--wb-primary)}
+html[data-theme-style=bauhaus] .mode-switch,html[data-theme-style=bauhaus] .mode-switch-indicator{border-radius:2px}
+html[data-theme-style=bauhaus] .view-rail{background:var(--wb-accent)}
+html[data-theme-style=bauhaus] .dock-section-header{border-bottom:1px solid var(--wb-border);margin-bottom:8px}
+.theme-preview[data-theme-style=bauhaus] .preview-title{font-size:18px}
+/* 蓝图：测量数据等宽，标题和正文保留易读的比例字体。 */
+html[data-theme-style=blueprint] .workspace-header,.theme-preview[data-theme-style=blueprint] .theme-preview-bar{border-bottom:1px solid var(--wb-primary)}
+html[data-theme-style=blueprint] :is(.note-statusbar,.dock-section-header){font-family:"IBM Plex Mono","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+html[data-theme-style=blueprint] .dock-section-header{border-bottom:1px dashed var(--wb-border);margin-bottom:8px}
+html[data-theme-style=blueprint] .mode-switch,html[data-theme-style=blueprint] .mode-switch-indicator{border-radius:2px}
+/* 终端：等宽节奏、直线分隔和低饱和磷绿，不增加闪烁等干扰。 */
+html[data-theme-style=terminal] .mode-switch,html[data-theme-style=terminal] .mode-switch-indicator{border-radius:2px}
+html[data-theme-style=terminal] .view-rail>button[aria-pressed=true]{background:var(--wb-primary);color:var(--wb-primary-foreground);border-color:transparent}
+html[data-theme-style=terminal] .note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]){border-bottom:1px dashed var(--wb-border);padding-bottom:12px;letter-spacing:-.02em}
+.theme-preview[data-theme-style=terminal] .preview-title{font-size:16px}
+/* 装饰艺术：对称标题与双细线，仅保留必要的金色点缀。 */
+html[data-theme-style=deco] .note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]){text-align:center;border-bottom:3px double var(--wb-border);padding-bottom:18px;letter-spacing:.025em}
+html[data-theme-style=deco] .workspace-header,.theme-preview[data-theme-style=deco] .theme-preview-bar{border-bottom:3px double var(--wb-border)}
+.theme-preview[data-theme-style=deco] .preview-title{text-align:center;font-size:17px;border-bottom:3px double var(--wb-border);padding-bottom:3px}
+.theme-preview[data-theme-style=deco] .preview-subtitle{text-align:center}
+html[data-theme-style=deco] .dock-section-header h3{font-weight:500;letter-spacing:.08em}
+@media(max-width:1000px){.note-paper input.note-title:not([type=checkbox]):not([type=radio]):not([type=color]){font-size:min(var(--wb-heading-size),28px)}}
